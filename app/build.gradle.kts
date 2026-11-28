@@ -75,6 +75,9 @@ val discordClientId: String = (
     ).trim()
 
 android {
+    androidResources {
+        noCompress += "onnx"
+    }
     namespace = "com.music.bitchord"
     // InnerTubeX's AAR requires compiling against 37; targetSdk (runtime behaviour) stays 36.
     compileSdk = 37
