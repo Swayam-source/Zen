@@ -10,8 +10,9 @@
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-#if __has_include("discord_partner_sdk.h") && DISCORD_SDK_LINKED
-#include "discord_partner_sdk.h"
+#if __has_include("discordpp.h") && DISCORD_SDK_LINKED
+#define DISCORDPP_IMPLEMENTATION
+#include "discordpp.h"
 #define HAS_DISCORD_SOCIAL_SDK 1
 #else
 #define HAS_DISCORD_SOCIAL_SDK 0
@@ -143,7 +144,7 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeUpdateRichPresence(
     std::string coverUrl = JStringToStdString(env, artworkUrl);
 
     if (trackTitle.empty()) return JNI_FALSE;
-    if (customAppName.empty()) customAppName = "Apple Music";
+    if (customAppName.empty()) customAppName = "Zen";
 
 #if HAS_DISCORD_SOCIAL_SDK
     if (!g_discord_client || !g_initialized) return JNI_FALSE;
