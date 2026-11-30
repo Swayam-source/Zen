@@ -9,7 +9,8 @@ import androidx.media3.common.util.UnstableApi
 import com.music.bitchord.data.settings.AppSettings
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Arrays
+import kotlin.math.PI
+import kotlin.math.exp
 
 @UnstableApi
 class SingAlongProcessorChain(
@@ -43,47 +44,53 @@ class SingAlongProcessorChain(
 }
 
 /**
- * Pipelined Background MDX-Net ONNX Stem Separator AudioProcessor.
+ * Real-Time Pipelined MDX-Net (UVR_MDXNET_KARA.onnx) AI Stem Separator AudioProcessor.
  *
- * - Rapidly buffers decoded PCM frames into a sliding 267,264-sample MDX-Net window.
- * - Runs UVR_MDXNET_KARA.onnx on a dedicated background worker thread so subsequent chunks are
- *   separated in the background while the current 4.1-second separated chunk plays.
- * - Mixes Instrumental + (1 - cut) * Vocal per sample at output time for 0 ms slider response.
+ * - Rapidly buffers the first 267,264 stereo frames (~5.5s) from MediaCodec and runs
+ *   UVR_MDXNET_KARA.onnx on a dedicated high-priority background worker thread.
+ * - Subtracts the neural network's predicted Vocal stem from the original mix:
+ *     Instrumental = Mix - AiVocal
+ *     Output = Mix - cut * AiVocal
+ * - Stream-paces output emission (emitting at most [inFrames] + 512 per queueInput call)
+ *   so ExoPlayer continuously feeds new decoded frames to the background ONNX worker while
+ *   keeping slider response at ~20 ms latency.
  */
 @UnstableApi
 class SingAlongAudioProcessor : BaseAudioProcessor() {
     companion object {
         // Total window required by UVR_MDXNET_KARA.onnx (255 * 1024 + 6144 = 267,264 samples)
         private const val WINDOW_SAMPLES = (SingAlongAiEngine.DIM_T - 1) * SingAlongAiEngine.HOP_SIZE + SingAlongAiEngine.N_FFT
-        // 32-hop context margin (32 * 1024 = 32,768 samples) on each side eliminates boundary artifacts
-        private const val CONTEXT_MARGIN = 32 * SingAlongAiEngine.HOP_SIZE
-        // 192-hop valid center stride (192 * 1024 = 196,608 samples, ~4.1s) emitted per ONNX pass
-        private const val STRIDE_SAMPLES = 192 * SingAlongAiEngine.HOP_SIZE
-        // Ring capacities (power of 2: 524,288 stereo frames = ~11 seconds)
+        // 16-hop context margin (16 * 1024 = 16,384 samples) on each side
+        private const val CONTEXT_MARGIN = 16 * SingAlongAiEngine.HOP_SIZE
+        // 224-hop valid center stride (224 * 1024 = 229,376 samples, ~4.78s) emitted per ONNX pass
+        private const val STRIDE_SAMPLES = 224 * SingAlongAiEngine.HOP_SIZE
+        // Ring capacities (524,288 stereo frames = ~11 seconds)
         private const val RING_CAP = 524_288
         private const val RING_MASK = RING_CAP - 1
     }
 
     private val lock = Object()
 
-    // Decoded PCM input ring fed by ExoPlayer
     private val inRingL = FloatArray(RING_CAP)
     private val inRingR = FloatArray(RING_CAP)
-    private var inHead = 0L // Next sample index to write
-    private var inTail = 0L // Start of next MDX window to process
+    private var inHead = 0L
+    private var inTail = 0L
 
-    // Separated Instrumental + Mix output ring drained to AudioTrack
     private val outMixL = FloatArray(RING_CAP)
     private val outMixR = FloatArray(RING_CAP)
-    private val outInstL = FloatArray(RING_CAP)
-    private val outInstR = FloatArray(RING_CAP)
+    private val outVocL = FloatArray(RING_CAP)
+    private val outVocR = FloatArray(RING_CAP)
     private var outWrite = 0L
     private var outRead = 0L
 
     private val workInL = FloatArray(WINDOW_SAMPLES)
     private val workInR = FloatArray(WINDOW_SAMPLES)
-    private val workInstL = FloatArray(WINDOW_SAMPLES)
-    private val workInstR = FloatArray(WINDOW_SAMPLES)
+    private val workVocL = FloatArray(WINDOW_SAMPLES)
+    private val workVocR = FloatArray(WINDOW_SAMPLES)
+
+    // Fallback 4-pole center vocal extractor used ONLY if an ONNX pass fails
+    private var fbLp1 = 0f; private var fbLp2 = 0f; private var fbLp3 = 0f; private var fbLp4 = 0f
+    private var aBass = 0.02f
 
     @Volatile private var workerAlive = false
     @Volatile private var generation = 0
@@ -100,6 +107,8 @@ class SingAlongAudioProcessor : BaseAudioProcessor() {
         ) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
+        val sr = inputAudioFormat.sampleRate.toFloat().coerceAtLeast(8000f)
+        aBass = (1f - exp((-2.0 * PI * 150.0 / sr).toFloat())).coerceIn(0.001f, 0.99f)
         ensureWorkerStarted()
         return inputAudioFormat
     }
@@ -110,6 +119,7 @@ class SingAlongAudioProcessor : BaseAudioProcessor() {
             workerAlive = true
             workerThread = Thread({
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+                SingAlongAiEngine.ensureLoaded()
                 workerLoop()
             }, "SingAlong-ONNX-Worker").apply {
                 isDaemon = true
@@ -125,10 +135,10 @@ class SingAlongAudioProcessor : BaseAudioProcessor() {
                 while (workerAlive && (
                         !AppSettings.vocalReductionEnabled.value ||
                         (inHead - inTail) < WINDOW_SAMPLES ||
-                        (outWrite - outRead) > (RING_CAP - STRIDE_SAMPLES - 4096)
+                        (outWrite - outRead) > (RING_CAP - STRIDE_SAMPLES - 8192)
                     )
                 ) {
-                    lock.wait(250L)
+                    lock.wait(100L)
                 }
                 if (!workerAlive) return
                 myGen = generation
@@ -140,11 +150,11 @@ class SingAlongAudioProcessor : BaseAudioProcessor() {
                 }
             }
 
-            val ok = SingAlongAiEngine.separateInstrumentalBlock(
+            val ok = SingAlongAiEngine.separateVocalBlock(
                 inL = workInL,
                 inR = workInR,
-                outInstL = workInstL,
-                outInstR = workInstR,
+                outVocalL = workVocL,
+                outVocalR = workVocR,
             )
 
             synchronized(lock) {
@@ -156,8 +166,20 @@ class SingAlongAudioProcessor : BaseAudioProcessor() {
                         val mR = workInR[srcIdx]
                         outMixL[dstIdx] = mL
                         outMixR[dstIdx] = mR
-                        outInstL[dstIdx] = if (ok) workInstL[srcIdx] else mL
-                        outInstR[dstIdx] = if (ok) workInstR[srcIdx] else mR
+                        if (ok) {
+                            outVocL[dstIdx] = workVocL[srcIdx]
+                            outVocR[dstIdx] = workVocR[srcIdx]
+                        } else {
+                            // Fallback center vocal estimate if ONNX ever fails
+                            val mid = 0.5f * (mL + mR)
+                            fbLp1 += aBass * (mid - fbLp1)
+                            fbLp2 += aBass * (fbLp1 - fbLp2)
+                            fbLp3 += aBass * (fbLp2 - fbLp3)
+                            fbLp4 += aBass * (fbLp3 - fbLp4)
+                            val centerVoc = mid - fbLp4
+                            outVocL[dstIdx] = centerVoc
+                            outVocR[dstIdx] = centerVoc
+                        }
                     }
                     outWrite += STRIDE_SAMPLES
                     inTail += STRIDE_SAMPLES
@@ -169,7 +191,6 @@ class SingAlongAudioProcessor : BaseAudioProcessor() {
 
     private fun resetQueuesLocked() {
         generation++
-        // Pre-seed CONTEXT_MARGIN of silence so the very first song sample sits inside the valid stride
         for (i in 0 until CONTEXT_MARGIN) {
             inRingL[i] = 0f
             inRingR[i] = 0f
@@ -178,6 +199,7 @@ class SingAlongAudioProcessor : BaseAudioProcessor() {
         inTail = 0L
         outWrite = 0L
         outRead = 0L
+        fbLp1 = 0f; fbLp2 = 0f; fbLp3 = 0f; fbLp4 = 0f
         lock.notifyAll()
     }
 
@@ -224,7 +246,7 @@ class SingAlongAudioProcessor : BaseAudioProcessor() {
         }
         val inFrames = remaining / bytesPerFrame
 
-        // 1. Decode incoming PCM frames into the input ring buffer
+        // 1. Push incoming decoded frames into inRing
         synchronized(lock) {
             for (f in 0 until inFrames) {
                 val l: Float
@@ -263,28 +285,26 @@ class SingAlongAudioProcessor : BaseAudioProcessor() {
             }
             lock.notifyAll()
 
-            // If we have enough input for an ONNX pass and the output queue is empty,
-            // wait for the background ONNX worker to finish the chunk (the 2-4s AI buffering delay)
+            // Wait for the background ONNX worker when a full window is buffered and output is dry
             if ((inHead - inTail) >= WINDOW_SAMPLES && (outWrite - outRead) == 0L) {
                 val startGen = generation
-                val deadline = System.currentTimeMillis() + 6000L
+                val deadline = System.currentTimeMillis() + 12_000L
                 while (generation == startGen && (outWrite - outRead) == 0L && System.currentTimeMillis() < deadline) {
                     lock.wait(100L)
                 }
             }
         }
 
-        // 2. Drain available AI-separated frames from outInst / outMix and mix with live vocal slider
+        // 2. Stream-pace output emission: emit at most (inFrames + 512) per queueInput call
+        //    so MediaCodec keeps feeding inRing ahead of playback and slider updates react in ~20ms
         val framesToEmit: Int
         synchronized(lock) {
             val avail = (outWrite - outRead).toInt().coerceAtLeast(0)
-            // When the first chunk finishes, emit up to STRIDE_SAMPLES so DefaultAudioSink has a deep buffer
-            // while the background ONNX thread computes the next chunk in parallel
-            framesToEmit = avail.coerceAtMost(STRIDE_SAMPLES)
+            val maxPace = (inFrames + 512).coerceAtLeast(2048)
+            framesToEmit = avail.coerceAtMost(maxPace)
         }
 
         if (framesToEmit == 0) {
-            // Still accumulating the initial 5.5s window from the decoder (takes ~20ms of fast decoding)
             val out = replaceOutputBuffer(0)
             out.flip()
             return
@@ -295,18 +315,21 @@ class SingAlongAudioProcessor : BaseAudioProcessor() {
 
         synchronized(lock) {
             for (f in 0 until framesToEmit) {
-                smoothCut += (targetCut - smoothCut) * 0.004f
-                val vocalGain = (1f - smoothCut).coerceIn(0f, 1f)
+                smoothCut += (targetCut - smoothCut) * 0.005f
+                val cut = smoothCut.coerceIn(0f, 1f)
 
                 val idx = (outRead and RING_MASK.toLong()).toInt()
                 outRead++
-                val instL = outInstL[idx]
-                val instR = outInstR[idx]
-                val vocL = outMixL[idx] - instL
-                val vocR = outMixR[idx] - instR
+                val mixL = outMixL[idx]
+                val mixR = outMixR[idx]
+                val vocL = outVocL[idx]
+                val vocR = outVocR[idx]
 
-                val finalL = (instL + vocalGain * vocL).coerceIn(-1f, 1f)
-                val finalR = (instR + vocalGain * vocR).coerceIn(-1f, 1f)
+                // Subtract AI-predicted Vocal stem from original mix:
+                // cut = 1.0 (0% slider) -> Pure Karaoke Instrumental (mix - voc)
+                // cut = 0.0 (100% slider) -> Original Mix
+                val finalL = (mixL - cut * vocL).coerceIn(-1f, 1f)
+                val finalR = (mixR - cut * vocR).coerceIn(-1f, 1f)
 
                 when (enc) {
                     C.ENCODING_PCM_16BIT -> {

@@ -3,7 +3,9 @@ package com.music.bitchord.playback
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,14 +18,15 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Full KUIELab-MDX-Net (UVR_MDXNET_KARA.onnx, 29.7 MB) Neural Stem Separator.
+ * KUIELab-MDX-Net (UVR_MDXNET_KARA.onnx, 29.7 MB) Neural Vocal Stem Separator.
  *
- * - Packed directly in APK assets (app/src/main/assets/UVR_MDXNET_KARA.onnx) with zero downloads.
- * - Uses pre-allocated buffers (zero GC allocation per chunk) and multi-threaded ARM64 CPU execution.
- * - Runs the exact 6144-point (3 x 2048 Mixed-Radix) STFT / iSTFT with hop=1024, dim_f=2048, dim_t=256
- *   to separate stereo audio into the time-domain Instrumental stem (outInstL, outInstR).
+ * Per UVR's official mdx_model_data.json specification (MD5: 26d308f91f3423a67dc69a6d12a8793d):
+ * - n_fft = 6144 (3 x 2048), hop_length = 1024, dim_f = 2048, dim_t = 256, compensate = 1.035
+ * - primary_stem = "Vocals" (the network outputs the separated Lead Vocal stem;
+ *   the Karaoke Instrumental stem is Mix - ModelOutput).
  */
 object SingAlongAiEngine {
+    private const val TAG = "SingAlongAiEngine"
     private const val MODEL_ASSET_NAME = "UVR_MDXNET_KARA.onnx"
     const val N_FFT = 6144          // 3 * 2048
     private const val SUB_FFT = 2048 // 2^11
@@ -31,10 +34,11 @@ object SingAlongAiEngine {
     const val DIM_F = 2048
     const val DIM_T = 256
     private const val COMPENSATE = 1.035f
+    // Periodic Hann^2 sum at 6x overlap (6144 / 1024 = 6): (3/8) * 6 = 2.25
     private const val COLA_NORM = 2.25f
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var appContext: Context? = null
+    @Volatile private var appContext: Context? = null
     private var ortEnv: OrtEnvironment? = null
     private var ortSession: OrtSession? = null
     private var inputName: String = "input"
@@ -65,7 +69,6 @@ object SingAlongAiEngine {
     private val tw2Cos = FloatArray(N_FFT) { k -> cos(-4.0 * PI * k / N_FFT).toFloat() }
     private val tw2Sin = FloatArray(N_FFT) { k -> sin(-4.0 * PI * k / N_FFT).toFloat() }
 
-    // Pre-allocated work buffers to avoid 16 MB allocations during real-time inference
     private const val PLANE_STRIDE = DIM_F * DIM_T
     private val tensorFloats = FloatArray(4 * PLANE_STRIDE)
     private val outFloats = FloatArray(4 * PLANE_STRIDE)
@@ -82,12 +85,21 @@ object SingAlongAiEngine {
         }
     }
 
+    private fun resolveContext(passed: Context?): Context? {
+        if (passed != null) return passed.applicationContext
+        if (appContext != null) return appContext
+        return runCatching {
+            val at = Class.forName("android.app.ActivityThread")
+            val app = at.getMethod("currentApplication").invoke(null) as? Context
+            app?.applicationContext?.also { appContext = it }
+        }.getOrNull()
+    }
+
     @Synchronized
-    fun ensureLoaded(context: Context? = appContext): Boolean {
+    fun ensureLoaded(context: Context? = null): Boolean {
         if (modelReady && ortSession != null) return true
         return runCatching {
-            val ctx = context ?: appContext ?: return false
-            appContext = ctx.applicationContext
+            val ctx = resolveContext(context) ?: return false
             val modelFile = File(ctx.filesDir, MODEL_ASSET_NAME)
             if (!modelFile.exists() || modelFile.length() < 25_000_000L) {
                 val tmp = File(ctx.filesDir, "$MODEL_ASSET_NAME.tmp")
@@ -102,13 +114,18 @@ object SingAlongAiEngine {
             val opts = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(threads)
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                runCatching { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
             }
             val session = env.createSession(modelFile.absolutePath, opts)
             inputName = session.inputNames.firstOrNull() ?: "input"
+            val info = session.inputInfo[inputName]?.info as? TensorInfo
+            Log.i(TAG, "Loaded $MODEL_ASSET_NAME input=$inputName shape=${info?.shape?.contentToString()}")
             ortEnv = env
             ortSession = session
             modelReady = true
             true
+        }.onFailure { e ->
+            Log.e(TAG, "Failed to load $MODEL_ASSET_NAME: ${e.message}", e)
         }.getOrDefault(false)
     }
 
@@ -147,12 +164,16 @@ object SingAlongAiEngine {
         }
     }
 
+    /**
+     * Runs UVR_MDXNET_KARA.onnx on a 267,264-sample stereo window and reconstructs the
+     * separated time-domain LEAD VOCAL stem into [outVocalL] and [outVocalR].
+     */
     @Synchronized
-    fun separateInstrumentalBlock(
+    fun separateVocalBlock(
         inL: FloatArray,
         inR: FloatArray,
-        outInstL: FloatArray,
-        outInstR: FloatArray,
+        outVocalL: FloatArray,
+        outVocalR: FloatArray,
     ): Boolean {
         if (!modelReady && !ensureLoaded()) return false
         val session = ortSession ?: return false
@@ -229,22 +250,26 @@ object SingAlongAiEngine {
             }
         }
 
-        // 2. Run UVR_MDXNET_KARA.onnx Neural Inference: [1, 4, 2048, 256] -> [1, 4, 2048, 256]
+        // 2. Run UVR_MDXNET_KARA.onnx Neural Inference: [1, 4, 2048, 256] -> [1, 4, 2048, 256] (Vocals Stem)
         val shape = longArrayOf(1L, 4L, DIM_F.toLong(), DIM_T.toLong())
         val ok = runCatching {
             OnnxTensor.createTensor(env, FloatBuffer.wrap(tensorFloats), shape).use { inTensor ->
                 session.run(mapOf(inputName to inTensor)).use { res ->
                     val outTensor = res.firstOrNull()?.value as? OnnxTensor ?: return false
-                    outTensor.floatBuffer.get(outFloats)
+                    val fb = outTensor.floatBuffer
+                    fb.rewind()
+                    fb.get(outFloats)
                 }
             }
             true
+        }.onFailure { e ->
+            Log.e(TAG, "ONNX inference failed: ${e.message}", e)
         }.getOrDefault(false)
         if (!ok) return false
 
-        // 3. Inverse 6144-point STFT & Hann Overlap-Add
-        Arrays.fill(outInstL, 0f)
-        Arrays.fill(outInstR, 0f)
+        // 3. Inverse 6144-point STFT & Hann Overlap-Add to reconstruct the separated Vocal waveform
+        Arrays.fill(outVocalL, 0f)
+        Arrays.fill(outVocalR, 0f)
         val invScale = COMPENSATE / (N_FFT.toFloat() * COLA_NORM)
 
         for (t in 0 until DIM_T) {
@@ -292,12 +317,12 @@ object SingAlongAiEngine {
                 val a2r = subRe2[m] * w2r - subIm2[m] * w2i
                 val a2i = subRe2[m] * w2i + subIm2[m] * w2r
 
-                val timeL = (subRe0[m] + a1r + a2r) * hannWindow[n] * invScale
-                val timeR = (subIm0[m] + a1i + a2i) * hannWindow[n] * invScale
+                val vocL = (subRe0[m] + a1r + a2r) * hannWindow[n] * invScale
+                val vocR = (subIm0[m] + a1i + a2i) * hannWindow[n] * invScale
 
                 val outIdx = base + n
-                outInstL[outIdx] += timeL
-                outInstR[outIdx] += timeR
+                outVocalL[outIdx] += vocL
+                outVocalR[outIdx] += vocR
             }
         }
         return true
