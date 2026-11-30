@@ -136,7 +136,7 @@ object DiscordAuthManager {
 
     fun consumeRedirectIntent(context: Context, intent: Intent?) {
         val uri = intent?.data ?: return
-        if ((uri.scheme == "applemoozic" || uri.scheme == "bitchord") &&
+        if ((uri.scheme == "zen" || uri.scheme == "applemoozic" || uri.scheme == "bitchord") &&
             uri.host == "discord" &&
             uri.path?.startsWith("/callback") == true
         ) {
