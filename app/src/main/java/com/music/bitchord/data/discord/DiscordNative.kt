@@ -33,10 +33,11 @@ object DiscordNative {
 
     init {
         nativeLibAvailable = try {
+            Class.forName("com.discord.socialsdk.DiscordRpcClient")
             System.loadLibrary("bitchord_discord")
             true
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed to load libbitchord_discord.so", t)
+            Log.e(TAG, "Discord Social SDK native/Java bridge unavailable", t)
             false
         }
     }

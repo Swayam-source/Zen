@@ -94,3 +94,6 @@
 -dontwarn org.conscrypt.**
 -dontwarn com.android.org.conscrypt.**
 -dontwarn io.github.muntashirakon.adb.**
+
+-keep class com.discord.** { *; }
+-dontwarn com.discord.**

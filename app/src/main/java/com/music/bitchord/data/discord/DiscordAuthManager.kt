@@ -57,17 +57,24 @@ object DiscordAuthManager {
             .build()
     }
 
-    private fun prefs(context: Context) = run {
-        val masterKey = MasterKey.Builder(context.applicationContext)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context.applicationContext,
-            PREFS_NAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+    private fun prefs(context: Context): android.content.SharedPreferences {
+        val appCtx = context.applicationContext
+        return try {
+            val masterKey = MasterKey.Builder(appCtx)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                appCtx,
+                PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "EncryptedSharedPreferences failed; resetting and falling back", e)
+            runCatching { appCtx.deleteSharedPreferences(PREFS_NAME) }
+            appCtx.getSharedPreferences("${PREFS_NAME}_fallback", Context.MODE_PRIVATE)
+        }
     }
 
     fun getApplicationId(context: Context): String {
@@ -131,7 +138,15 @@ object DiscordAuthManager {
         if (context !is Activity) {
             customTabs.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        customTabs.launchUrl(context, uri)
+        try {
+            customTabs.launchUrl(context, uri)
+        } catch (e: Exception) {
+            Log.w(TAG, "CustomTabs failed, falling back to ACTION_VIEW", e)
+            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(fallback) }
+        }
     }
 
     fun consumeRedirectIntent(context: Context, intent: Intent?) {

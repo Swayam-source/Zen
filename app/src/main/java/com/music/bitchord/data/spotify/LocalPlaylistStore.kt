@@ -2,16 +2,19 @@ package com.music.bitchord.data.spotify
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import com.music.bitchord.data.model.Song
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 data class LocalPlaylist(
     val id: String,
     val title: String,
     val songs: List<Song>,
+    val customCoverUri: String? = null,
 ) {
     val browseId: String get() = "local:playlist:$id"
 }
@@ -40,6 +43,8 @@ object LocalPlaylistStore {
                 val obj = jsonArray.getJSONObject(i)
                 val id = obj.getString("id")
                 val title = obj.getString("title")
+                val customCoverUri = obj.optString("customCoverUri", null)
+                    .takeIf { !it.isNullOrBlank() && it != "null" }
                 val songsArray = obj.getJSONArray("songs")
                 val songs = mutableListOf<Song>()
                 for (j in 0 until songsArray.length()) {
@@ -57,7 +62,7 @@ object LocalPlaylistStore {
                     )
                     songs.add(song)
                 }
-                list.add(LocalPlaylist(id, title, songs))
+                list.add(LocalPlaylist(id, title, songs, customCoverUri))
             }
             _playlists.value = list
         }
@@ -73,7 +78,11 @@ object LocalPlaylistStore {
     }
 
     fun deletePlaylist(id: String) {
-        val updated = _playlists.value.filterNot { it.id == id || it.browseId == id || it.id == id.removePrefix("local:playlist:") }
+        val cleanId = id.removePrefix("local:playlist:").removePrefix("VL")
+        _playlists.value.firstOrNull { it.id == cleanId || it.id == id || it.browseId == id }
+            ?.customCoverUri
+            ?.let { oldUri -> runCatching { Uri.parse(oldUri).path?.let { File(it).delete() } } }
+        val updated = _playlists.value.filterNot { it.id == id || it.browseId == id || it.id == cleanId }
         _playlists.value = updated
         persist(updated)
     }
@@ -89,11 +98,41 @@ object LocalPlaylistStore {
         persist(updated)
     }
 
-    /**
-     * Takes one row of [song] out of the playlist at [browseId]. The first
-     * copy, when the playlist holds it twice: rows here carry no per-row id
-     * to say which copy was picked, and they play the same either way.
-     */
+    fun setCustomCover(context: Context, id: String, sourceUri: Uri): String? {
+        val cleanId = id.removePrefix("local:playlist:").removePrefix("VL")
+        val target = _playlists.value.firstOrNull { it.id == cleanId || it.id == id || it.browseId == id }
+            ?: return null
+        val savedUri = copyCoverToInternalStorage(context, target.id, sourceUri, target.customCoverUri)
+            ?: return null
+        val updated = _playlists.value.map {
+            if (it.id == target.id) it.copy(customCoverUri = savedUri) else it
+        }
+        _playlists.value = updated
+        persist(updated)
+        return savedUri
+    }
+
+    internal fun copyCoverToInternalStorage(
+        context: Context,
+        playlistId: String,
+        sourceUri: Uri,
+        previousCoverUri: String?,
+    ): String? = runCatching {
+        val dir = File(context.applicationContext.filesDir, "playlist_covers").apply { mkdirs() }
+        val dest = File(dir, "${playlistId}_${System.currentTimeMillis()}.jpg")
+        context.applicationContext.contentResolver.openInputStream(sourceUri)?.use { input ->
+            dest.outputStream().use { output -> input.copyTo(output) }
+        } ?: return null
+        if (dest.length() <= 0L) {
+            dest.delete()
+            return null
+        }
+        previousCoverUri?.let { old ->
+            runCatching { Uri.parse(old).path?.let { p -> if (p != dest.absolutePath) File(p).delete() } }
+        }
+        Uri.fromFile(dest).toString()
+    }.getOrNull()
+
     fun removeSong(browseId: String, song: Song) {
         val updated = _playlists.value.map { playlist ->
             if (playlist.browseId != browseId) return@map playlist
@@ -117,6 +156,7 @@ object LocalPlaylistStore {
                 val pObj = JSONObject()
                 pObj.put("id", playlist.id)
                 pObj.put("title", playlist.title)
+                pObj.putOpt("customCoverUri", playlist.customCoverUri)
                 val songsArray = JSONArray()
                 for (song in playlist.songs) {
                     val sObj = JSONObject()

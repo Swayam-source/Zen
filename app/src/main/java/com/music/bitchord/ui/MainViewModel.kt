@@ -2966,11 +2966,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (localPlaylist != null) {
                 name = localPlaylist.title
                 credit = getApplication<Application>().getString(R.string.local_playlist_subtitle, localPlaylist.songs.size)
-                artwork = localPlaylist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+                artwork = localPlaylist.customCoverUri ?: localPlaylist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
             }
             // Named by the store rather than by whatever opened it, which
             // may be a "Playing from" label from before a rename.
-            OfflinePlaylists.get(browseId)?.let { name = it.title }
+            OfflinePlaylists.get(browseId)?.let {
+                name = it.title
+                if (it.customCoverUri != null) artwork = it.customCoverUri
+            }
             val local = localPageState(browseId)
             // Reopened by id alone — the player's "Playing from" — a page off
             // the device arrives with only its title, and offline nothing from
@@ -3174,6 +3177,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun retitleDetail(browseId: String, title: String) {
         if (title.isBlank()) return
         _detailStack.value = _detailStack.value.map { if (it.browseId == browseId) it.copy(title = title) else it }
+    }
+
+    fun reartworkDetail(browseId: String, artworkUrl: String?) {
+        _detailStack.value = _detailStack.value.map { if (it.browseId == browseId) it.copy(thumbnailUrl = artworkUrl) else it }
     }
 
     fun reloadLocalDetail(browseId: String) {

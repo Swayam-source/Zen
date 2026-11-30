@@ -4387,10 +4387,6 @@ fun NowPlayingScreen(
                                         .graphicsLayer { alpha = translateFade },
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
-                                    SingAlongMicControl(
-                                        enabled = translateShown && !lyrics.isNullOrEmpty(),
-                                    )
-                                    Spacer(Modifier.height(10.dp))
                                     TranslationToggleButton(
                                         state = lyricsTranslation.translationState,
                                         showingTranslation = lyricsTranslation.showingTranslation,

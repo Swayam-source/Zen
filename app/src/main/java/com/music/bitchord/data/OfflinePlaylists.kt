@@ -31,6 +31,7 @@ data class OfflinePlaylist(
     val title: String,
     /** In the order they were added; the newest like first for [LIKED_ID]. */
     val songs: List<Song>,
+    val customCoverUri: String? = null,
 ) {
     val browseId: String get() = OfflinePlaylists.PREFIX + id
     val isLiked: Boolean get() = id == OfflinePlaylists.LIKED_ID
@@ -162,9 +163,26 @@ object OfflinePlaylists {
         mutate { list -> list.map { if (it.id == id) it.copy(title = title.trim()) else it } }
     }
 
+    fun setCustomCover(context: Context, browseId: String, sourceUri: android.net.Uri): String? {
+        val id = browseId.removePrefix(PREFIX)
+        if (id == LIKED_ID) return null
+        val target = _playlists.value.firstOrNull { it.id == id } ?: return null
+        val savedUri = com.music.bitchord.data.spotify.LocalPlaylistStore.copyCoverToInternalStorage(
+            context = context,
+            playlistId = "offline_$id",
+            sourceUri = sourceUri,
+            previousCoverUri = target.customCoverUri,
+        ) ?: return null
+        mutate { list -> list.map { if (it.id == id) it.copy(customCoverUri = savedUri) else it } }
+        return savedUri
+    }
+
     fun delete(browseId: String) {
         val id = browseId.removePrefix(PREFIX)
         if (id == LIKED_ID) return
+        _playlists.value.firstOrNull { it.id == id }?.customCoverUri?.let { oldUri ->
+            runCatching { android.net.Uri.parse(oldUri).path?.let { java.io.File(it).delete() } }
+        }
         mutate { list -> list.filterNot { it.id == id } }
     }
 
@@ -212,6 +230,7 @@ object OfflinePlaylists {
                     id = obj.getString("id"),
                     title = obj.optString("title"),
                     songs = (0 until songs.length()).mapNotNull { songFrom(songs.getJSONObject(it)) },
+                    customCoverUri = if (obj.isNull("customCoverUri")) null else obj.optString("customCoverUri").takeIf { it.isNotEmpty() },
                 )
             }
         }.getOrElse {
@@ -230,6 +249,7 @@ object OfflinePlaylists {
                     JSONObject()
                         .put("id", playlist.id)
                         .put("title", playlist.title)
+                        .putOpt("customCoverUri", playlist.customCoverUri)
                         .put("songs", songs),
                 )
             }
@@ -283,7 +303,7 @@ fun OfflinePlaylist.toGroup(): LocalGroup = LocalGroup(
     browseId = browseId,
     title = title,
     subtitle = "",
-    thumbnailUrl = if (isLiked) null else songs.firstNotNullOfOrNull { it.thumbnailUrl },
+    thumbnailUrl = if (isLiked) null else (customCoverUri ?: songs.firstNotNullOfOrNull { it.thumbnailUrl }),
     type = com.music.bitchord.data.model.BrowseType.PLAYLIST,
     songs = songs,
 )

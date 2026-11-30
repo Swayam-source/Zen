@@ -744,6 +744,25 @@ private fun BitChordApp(
     // their scrim has to cover the tab bar and mini player, which are drawn
     // after it.
     var showDiscordLogin by remember { mutableStateOf(false) }
+    var pendingCoverBrowseId by remember { mutableStateOf<String?>(null) }
+    val playlistCoverPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        val targetBrowseId = pendingCoverBrowseId
+        pendingCoverBrowseId = null
+        if (uri != null && targetBrowseId != null) {
+            val savedCover = when {
+                OfflinePlaylists.isOfflinePlaylist(targetBrowseId) ->
+                    OfflinePlaylists.setCustomCover(context, targetBrowseId, uri)
+                com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(targetBrowseId) != null ->
+                    com.music.bitchord.data.spotify.LocalPlaylistStore.setCustomCover(context, targetBrowseId, uri)
+                else -> null
+            }
+            if (savedCover != null) {
+                viewModel.reartworkDetail(targetBrowseId, savedCover)
+            }
+        }
+    }
     var showSpotifyLogin by remember { mutableStateOf(false) }
     var discordDialog by remember { mutableStateOf<DiscordDialog?>(null) }
     var songActions by remember { mutableStateOf<Song?>(null) }
@@ -1101,7 +1120,7 @@ private fun BitChordApp(
         ShelfItem(
             title = playlist.title,
             subtitle = stringResource(R.string.local_playlist_subtitle, playlist.songs.size),
-            thumbnailUrl = playlist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+            thumbnailUrl = playlist.customCoverUri ?: playlist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
             videoId = null,
             browseId = playlist.browseId,
         )
@@ -5569,6 +5588,17 @@ private fun BitChordApp(
                         browseActions = null
                         com.music.bitchord.data.spotify.LocalPlaylistStore.renamePlaylist(p.browseId, name.trim())
                         viewModel.retitleDetail(p.browseId, name.trim())
+                    }
+                },
+                onChangeCover = (offlineEditable?.browseId ?: importEditable?.browseId)?.let { editableBrowseId ->
+                    {
+                        browseActions = null
+                        pendingCoverBrowseId = editableBrowseId
+                        playlistCoverPicker.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                            )
+                        )
                     }
                 },
                 onReorder = playlist?.let { p ->

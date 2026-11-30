@@ -304,6 +304,9 @@ val newPipeExtractorStripped = tasks.register<org.gradle.api.tasks.bundling.Jar>
 }
 
 dependencies {
+    if (file("libs/discord_partner_sdk_classes.jar").exists()) {
+        implementation(files("libs/discord_partner_sdk_classes.jar"))
+    }
     implementation(project(":shared"))
     implementation(project(":sharedUi"))
 

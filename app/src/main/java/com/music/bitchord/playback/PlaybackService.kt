@@ -1429,7 +1429,6 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
-        SingAlongAiEngine.init(this)
 
         if (com.music.bitchord.data.innertube.Innertube.cookie == null) {
             com.music.bitchord.data.innertube.Innertube.cookie = com.music.bitchord.auth.AuthStore(this).cookie
@@ -7718,7 +7717,7 @@ class PlaybackService : MediaLibraryService() {
                 .setEnableAudioTrackPlaybackParams(
                     enableAudioTrackPlaybackParams || enableFloatOutput,
                 )
-                .setAudioProcessorChain(SingAlongProcessorChain(DefaultAudioSink.DefaultAudioProcessorChain(
+                .setAudioProcessorChain(DefaultAudioSink.DefaultAudioProcessorChain(
                         emptyArray<AudioProcessor>(),
                         SilenceSkippingAudioProcessor(
                             MIN_SILENCE_US,
@@ -7728,7 +7727,7 @@ class PlaybackService : MediaLibraryService() {
                             SilenceSkippingAudioProcessor.DEFAULT_SILENCE_THRESHOLD_LEVEL,
                         ),
                         SonicAudioProcessor(),
-                    ),))
+                    ))
                 .build()
 
             // Transition filtering last of the three: widening is a
