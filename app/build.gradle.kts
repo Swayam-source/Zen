@@ -71,7 +71,7 @@ val betaSuffix = rootProject.extra["bitchordBetaSuffix"] as String
 val discordClientId: String = (
     localProps.getProperty("DISCORD_CLIENT_ID")
         ?: System.getenv("DISCORD_CLIENT_ID")
-        ?: "1350000000000000000"
+        ?: "1575110541645455441"
     ).trim()
 
 android {
@@ -119,7 +119,7 @@ android {
         // AppUpdateChecker.apkAssetUrl.
         buildConfigField("String", "UPDATE_APK_PREFIX", "\"AppleMoozic-\"")
         buildConfigField("String", "DISCORD_CLIENT_ID", "\"${discordClientId.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-        buildConfigField("String", "DISCORD_REDIRECT_URI", "\"applemoozic://discord/callback\"")
+        buildConfigField("String", "DISCORD_REDIRECT_URI", "\"zen://discord/callback\"")
     }
 
     splits {
