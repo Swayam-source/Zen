@@ -27,6 +27,7 @@ kotlin {
         val jvmSharedMain by creating {
             dependsOn(commonMain.get())
             dependencies {
+    api("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
                 // Compile-only: the two applications supply the runtime artifact themselves.
                 compileOnly("com.microsoft.onnxruntime:onnxruntime:1.20.0")
                 // The network stack the lyrics providers and the YouTube Music
