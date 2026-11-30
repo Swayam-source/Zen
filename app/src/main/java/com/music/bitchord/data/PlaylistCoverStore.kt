@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.File
@@ -14,8 +13,9 @@ object PlaylistCoverStore {
     private const val KEY_MAP = "covers_json"
 
     private lateinit var prefs: SharedPreferences
-    private val _covers = MutableStateFlow>(emptyMap())
-    val covers: StateFlow> = _covers.asStateFlow()
+    private val emptyCovers = buildMap { put("", "") }.toMutableMap().apply { clear() }.toMap()
+    private val _covers = MutableStateFlow(emptyCovers)
+    val covers = _covers.asStateFlow()
 
     fun init(context: Context) {
         if (this::prefs.isInitialized) return
@@ -23,8 +23,8 @@ object PlaylistCoverStore {
         load()
     }
 
-    fun normalizeId(browseId: String): String =
-        browseId
+    fun normalizeId(browseId: String?): String =
+        (browseId ?: "")
             .removePrefix("local:playlist:")
             .removePrefix("local:offline:")
             .removePrefix("VL")
@@ -60,9 +60,8 @@ object PlaylistCoverStore {
             Uri.fromFile(dest).toString()
         }.getOrNull() ?: return null
 
-        val updated = _covers.value + (key to savedUri)
-        _covers.value = updated
-        persist(updated)
+        _covers.value = _covers.value + (key to savedUri)
+        persist()
         return savedUri
     }
 
@@ -70,22 +69,22 @@ object PlaylistCoverStore {
         val raw = prefs.getString(KEY_MAP, null) ?: return
         runCatching {
             val obj = JSONObject(raw)
-            val map = mutableMapOf<String, String>()
+            val map = emptyCovers.toMutableMap()
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
                 val v = obj.optString(k, "")
                 if (v.isNotBlank()) map[k] = v
             }
-            _covers.value = map
+            _covers.value = map.toMap()
         }
     }
 
-    private fun persist(map: Map<String, String>) {
+    private fun persist() {
         if (!this::prefs.isInitialized) return
         runCatching {
             val obj = JSONObject()
-            map.forEach { (k, v) -> obj.put(k, v) }
+            _covers.value.forEach { (k, v) -> obj.put(k, v) }
             prefs.edit().putString(KEY_MAP, obj.toString()).apply()
         }
     }
