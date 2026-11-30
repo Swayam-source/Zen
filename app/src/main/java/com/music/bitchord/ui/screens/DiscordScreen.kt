@@ -139,8 +139,8 @@ fun DiscordScreen(
 
         DiscordAccountCard(
             connected = connected,
-            name = name.ifEmpty { if (oauthAuthorized) "Discord Authorized" else "Discord App Linked" },
-            username = username.ifEmpty { if (hasValidAppId) "App ID: $savedAppId" else "" },
+            name = name.ifEmpty { if (oauthAuthorized) "Discord Authorized" else "Authorize Discord" },
+            username = username,
             avatar = avatar,
             status = statusOf(status),
             icon = discordIcon,
@@ -148,29 +148,22 @@ fun DiscordScreen(
         )
 
         SettingsGroup(
-            header = "Discord Application & OAuth2 Handshake",
+            header = "Discord Account",
             footer = if (sdkBinaryReady) {
-                "Discord Social SDK is active. Tap 'Authorize Discord' to approve the OAuth2 handshake with your Discord account."
+                "Discord Social SDK is active. Tap 'Authorize Discord' to connect your Discord account."
             } else {
-                "Enter your Discord Developer Application ID and tap 'Authorize Discord' to approve the OAuth2 handshake."
+                "Tap 'Authorize Discord' to connect your Discord account."
             },
         ) {
             SettingsRow(
                 icon = discordIcon,
                 title = if (oauthAuthorized) "Re-Authorize Discord" else "Authorize Discord",
                 subtitle = if (oauthAuthorized) {
-                    "Authorized via OAuth2 (sdk.social_layer_presence)"
+                    "Connected via Discord OAuth2"
                 } else {
                     "Directs you to Discord's official OAuth2 authorize prompt"
                 },
                 onClick = onOpenLogin,
-            )
-            RowDivider()
-            SettingsRow(
-                icon = SfIcons.Key,
-                title = "Discord Application ID",
-                subtitle = savedAppId.ifEmpty { "Tap to paste Application ID from Discord Developer Portal" },
-                onClick = { onOpenDialog(DiscordDialog.TOKEN) },
             )
         }
 
@@ -181,7 +174,7 @@ fun DiscordScreen(
             SettingsRow(
                 icon = discordIcon,
                 title = stringResource(R.string.show_what_playing),
-                subtitle = if (connected) null else "Authorize Discord or set an Application ID first",
+                subtitle = if (connected) null else "Authorize Discord first",
                 enabled = connected,
                 trailing = {
                     IosSwitch(

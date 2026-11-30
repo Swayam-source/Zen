@@ -34,6 +34,7 @@ object DiscordNative {
     init {
         nativeLibAvailable = try {
             Class.forName("com.discord.socialsdk.DiscordRpcClient")
+            Class.forName("com.discord.native.engine.NativeEngine")
             System.loadLibrary("bitchord_discord")
             true
         } catch (t: Throwable) {
@@ -88,7 +89,7 @@ object DiscordNative {
         }
         val cover = artworkUrl?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: ""
         val updated = nativeUpdateRichPresence(
-            activityName = activityName.ifBlank { "Apple Music" },
+            activityName = activityName.ifBlank { "Zen" },
             activityType = activityType.ifBlank { "listening" },
             title = title,
             artist = artist,

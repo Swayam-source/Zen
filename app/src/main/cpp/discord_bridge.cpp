@@ -5,7 +5,7 @@
 #include <mutex>
 #include <cstdint>
 
-#define LOG_TAG "AppleMusicDiscordJNI"
+#define LOG_TAG "ZenDiscordJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -23,6 +23,8 @@ namespace {
 std::mutex g_sdk_mutex;
 uint64_t g_application_id = 0;
 bool g_initialized = false;
+bool g_is_ready = false;
+std::string g_current_token;
 
 std::string JStringToStdString(JNIEnv* env, jstring jStr) {
     if (jStr == nullptr) return "";
@@ -35,6 +37,21 @@ std::string JStringToStdString(JNIEnv* env, jstring jStr) {
 
 #if HAS_DISCORD_SOCIAL_SDK
 std::shared_ptr<discordpp::Client> g_discord_client = nullptr;
+bool g_has_pending_activity = false;
+discordpp::Activity g_pending_activity{};
+
+void SendPendingActivityLocked() {
+    if (!g_discord_client || !g_is_ready || !g_has_pending_activity) return;
+    g_discord_client->UpdateRichPresence(
+        g_pending_activity,
+        [](discordpp::ClientResult result) {
+            if (result.Successful()) {
+                LOGI("Discord Rich Presence updated successfully");
+            } else {
+                LOGE("Discord UpdateRichPresence error: %s", result.Error().c_str());
+            }
+        });
+}
 #endif
 
 } // namespace
@@ -45,7 +62,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_music_bitchord_data_discord_DiscordNative_nativeIsSdkLoaded(
         JNIEnv* /*env*/,
         jobject /*thiz*/) {
-#if DISCORD_SDK_LINKED
+#if HAS_DISCORD_SOCIAL_SDK
     return JNI_TRUE;
 #else
     return JNI_FALSE;
@@ -72,6 +89,14 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeInit(
                      static_cast<int>(status),
                      static_cast<int>(error),
                      errorDetail);
+                std::lock_guard<std::mutex> cbLock(g_sdk_mutex);
+                if (status == discordpp::Client::Status::Ready) {
+                    g_is_ready = true;
+                    SendPendingActivityLocked();
+                } else if (status == discordpp::Client::Status::Disconnected ||
+                           status == discordpp::Client::Status::Disconnecting) {
+                    g_is_ready = false;
+                }
             });
     }
     g_discord_client->SetApplicationId(g_application_id);
@@ -79,8 +104,6 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeInit(
     return JNI_TRUE;
 #else
     g_initialized = true;
-    LOGI("Discord bridge ready for Application ID: %llu",
-         static_cast<unsigned long long>(g_application_id));
     return JNI_TRUE;
 #endif
 }
@@ -96,11 +119,17 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeUpdateToken(
 
 #if HAS_DISCORD_SOCIAL_SDK
     if (!g_discord_client) return JNI_FALSE;
+    if (token == g_current_token && g_is_ready) {
+        return JNI_TRUE;
+    }
+    g_current_token = token;
+    g_is_ready = false;
     g_discord_client->UpdateToken(
         discordpp::AuthorizationTokenType::Bearer,
         token,
         [](discordpp::ClientResult result) {
             if (result.Successful()) {
+                LOGI("Discord UpdateToken succeeded, connecting...");
                 std::lock_guard<std::mutex> cbLock(g_sdk_mutex);
                 if (g_discord_client) g_discord_client->Connect();
             } else {
@@ -178,18 +207,13 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeUpdateRichPresence(
         activity.SetTimestamps(timestamps);
     }
 
-    g_discord_client->UpdateRichPresence(
-        activity,
-        [](discordpp::ClientResult result) {
-            if (!result.Successful()) {
-                LOGE("Discord UpdateRichPresence error: %s", result.Error().c_str());
-            }
-        });
+    g_pending_activity = std::move(activity);
+    g_has_pending_activity = true;
+    if (g_is_ready) {
+        SendPendingActivityLocked();
+    }
     return JNI_TRUE;
 #else
-    LOGI("Rich Presence -> Listening to '%s': '%s' by '%s' [art='%s', %lld..%lld]",
-         customAppName.c_str(), trackTitle.c_str(), trackArtist.c_str(),
-         coverUrl.c_str(), static_cast<long long>(startTimestampSec), static_cast<long long>(endTimestampSec));
     return JNI_TRUE;
 #endif
 }
@@ -200,7 +224,8 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeClearRichPresence(
         jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_sdk_mutex);
 #if HAS_DISCORD_SOCIAL_SDK
-    if (g_discord_client && g_initialized) {
+    g_has_pending_activity = false;
+    if (g_discord_client && g_initialized && g_is_ready) {
         g_discord_client->ClearRichPresence();
     }
 #endif

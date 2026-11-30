@@ -91,7 +91,7 @@ object DiscordAuthManager {
         prefs(context).edit().putString(KEY_APP_ID, clean).apply()
         AppSettings.setDiscordToken("$SDK_TOKEN_PREFIX$clean")
         AppSettings.setDiscordRpcEnabled(true)
-        AppSettings.setDiscordAccount("discord_sdk", "Discord App ($clean)", null)
+        AppSettings.setDiscordAccount("", "Discord", null)
 
         scope.launch {
             DiscordNative.initialize(numericId)
@@ -275,6 +275,11 @@ object DiscordAuthManager {
     suspend fun syncUserProfile(context: Context, explicitToken: String? = null) =
         withContext(Dispatchers.IO) {
             val token = explicitToken ?: getValidAccessToken(context) ?: return@withContext
+            val appId = getApplicationId(context).toLongOrNull()
+            if (appId != null && appId > 0L) {
+                DiscordNative.initialize(appId)
+                DiscordNative.updateToken(token)
+            }
             val req = Request.Builder()
                 .url(USER_ME_URL)
                 .get()

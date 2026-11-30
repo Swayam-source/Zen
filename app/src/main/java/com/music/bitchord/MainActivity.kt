@@ -751,12 +751,11 @@ private fun BitChordApp(
         val targetBrowseId = pendingCoverBrowseId
         pendingCoverBrowseId = null
         if (uri != null && targetBrowseId != null) {
-            val savedCover = when {
-                OfflinePlaylists.isOfflinePlaylist(targetBrowseId) ->
-                    OfflinePlaylists.setCustomCover(context, targetBrowseId, uri)
-                com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(targetBrowseId) != null ->
-                    com.music.bitchord.data.spotify.LocalPlaylistStore.setCustomCover(context, targetBrowseId, uri)
-                else -> null
+            val savedCover = com.music.bitchord.data.PlaylistCoverStore.setCover(context, targetBrowseId, uri)
+            if (OfflinePlaylists.isOfflinePlaylist(targetBrowseId)) {
+                OfflinePlaylists.setCustomCover(context, targetBrowseId, uri)
+            } else if (com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(targetBrowseId) != null) {
+                com.music.bitchord.data.spotify.LocalPlaylistStore.setCustomCover(context, targetBrowseId, uri)
             }
             if (savedCover != null) {
                 viewModel.reartworkDetail(targetBrowseId, savedCover)
@@ -1120,7 +1119,7 @@ private fun BitChordApp(
         ShelfItem(
             title = playlist.title,
             subtitle = stringResource(R.string.local_playlist_subtitle, playlist.songs.size),
-            thumbnailUrl = playlist.customCoverUri ?: playlist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+            thumbnailUrl = com.music.bitchord.data.PlaylistCoverStore.getCover(playlist.browseId) ?: playlist.customCoverUri ?: playlist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
             videoId = null,
             browseId = playlist.browseId,
         )
@@ -5426,6 +5425,7 @@ private fun BitChordApp(
             // playlist, rather than offering to delete a stranger's.
             LaunchedEffect(target.browseId) {
                 viewModel.resolvePlaylistOwnership(target.browseId)
+                if (signedIn && playlists.isEmpty()) viewModel.loadPlaylists()
             }
             // Spelt out here rather than left to MainViewModel.editablePlaylist,
             // which is the same rule over the same two lists: that reads them as
@@ -5590,7 +5590,7 @@ private fun BitChordApp(
                         viewModel.retitleDetail(p.browseId, name.trim())
                     }
                 },
-                onChangeCover = (offlineEditable?.browseId ?: importEditable?.browseId)?.let { editableBrowseId ->
+                onChangeCover = (playlist?.browseId ?: offlineEditable?.browseId ?: importEditable?.browseId)?.let { editableBrowseId ->
                     {
                         browseActions = null
                         pendingCoverBrowseId = editableBrowseId

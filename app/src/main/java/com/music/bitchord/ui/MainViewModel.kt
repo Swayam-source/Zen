@@ -976,7 +976,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun editPlaylistShelf(edit: (List<ShelfItem>) -> List<ShelfItem>) {
         val page = (_library.value as? UiState.Success)?.data ?: return
         val existing = page.shelves.firstOrNull { it.title == YtMusicRepository.PLAYLISTS_SHELF }
-        val items = edit(existing?.items.orEmpty())
+        val items = edit(existing?.items.orEmpty()).map { item ->
+            com.music.bitchord.data.PlaylistCoverStore.getCover(item.browseId)?.let { c -> item.copy(thumbnailUrl = c) } ?: item
+        }
         if (items == existing?.items) return
         val shelves = when {
             existing == null && items.isEmpty() -> return
@@ -2112,7 +2114,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // this ViewModel's scope, so it is cancelled with the screen and
                 // a liked track past the first page still reads as liked.
                 page.likedContinuation?.let { token -> syncLikedMusic(identity, token) }
-                if (page.isEmpty) UiState.Error(text(R.string.library_empty))
+                val mappedShelves = page.shelves.map { shelf ->
+                    if (shelf.title == YtMusicRepository.PLAYLISTS_SHELF) {
+                        shelf.copy(items = shelf.items.map { item ->
+                            com.music.bitchord.data.PlaylistCoverStore.getCover(item.browseId)?.let { c -> item.copy(thumbnailUrl = c) } ?: item
+                        })
+                    } else shelf
+                }
+                val mappedPage = page.copy(shelves = mappedShelves)
+                if (mappedPage.isEmpty) UiState.Error(text(R.string.library_empty))
                 else UiState.Success(page.copy(likedContinuation = null))
             },
             onFailure = { UiState.Error(it.friendly()) },
@@ -2974,6 +2984,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 name = it.title
                 if (it.customCoverUri != null) artwork = it.customCoverUri
             }
+            com.music.bitchord.data.PlaylistCoverStore.getCover(browseId)?.let { artwork = it }
             val local = localPageState(browseId)
             // Reopened by id alone — the player's "Playing from" — a page off
             // the device arrives with only its title, and offline nothing from
@@ -3180,7 +3191,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reartworkDetail(browseId: String, artworkUrl: String?) {
-        _detailStack.value = _detailStack.value.map { if (it.browseId == browseId) it.copy(thumbnailUrl = artworkUrl) else it }
+        val norm = com.music.bitchord.data.PlaylistCoverStore.normalizeId(browseId)
+        _playlists.value = _playlists.value.map {
+            if (com.music.bitchord.data.PlaylistCoverStore.normalizeId(it.browseId) == norm) it.copy(thumbnailUrl = artworkUrl) else it
+        }
+        editPlaylistShelf { items ->
+            items.map {
+                if (com.music.bitchord.data.PlaylistCoverStore.normalizeId(it.browseId) == norm) it.copy(thumbnailUrl = artworkUrl) else it
+            }
+        }
+        _detailStack.value = _detailStack.value.map {
+            if (com.music.bitchord.data.PlaylistCoverStore.normalizeId(it.browseId) == norm) it.copy(thumbnailUrl = artworkUrl) else it
+        }
     }
 
     fun reloadLocalDetail(browseId: String) {
