@@ -1,21 +1,11 @@
-import { useEffect } from 'react';
-import type { ArtworkColor } from './artworkColor';
-
-/**
- * Tints the whole scrolling page with the artwork's colour while a detail
- * page is open, as Apple's album and playlist pages do (report §3,
- * `has-theme-override`). The text colours that sit on it are switched in
- * tokens.css by `data-tint`.
- */
-export function usePageTint(color: ArtworkColor | null) {
+import { useEffect } from "react";
+export function usePageTint(_color: unknown) {
   useEffect(() => {
-    const page = document.getElementById('scrollable-page');
-    if (!page || !color) return;
-    page.style.setProperty('--page-tint', color.background);
-    page.dataset.tint = color.dark ? 'dark' : 'light';
-    return () => {
-      page.style.removeProperty('--page-tint');
-      delete page.dataset.tint;
-    };
-  }, [color]);
+    for (const el of document.querySelectorAll<HTMLElement>("[data-tint]")) {
+      delete el.dataset.tint;
+      el.style.removeProperty("--page-tint");
+    }
+    document.documentElement.style.removeProperty("--page-tint");
+    delete document.documentElement.dataset.tint;
+  }, []);
 }

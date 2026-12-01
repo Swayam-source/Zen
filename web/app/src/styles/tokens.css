@@ -155,8 +155,8 @@
   :root {
     color-scheme: dark;
 
-    --pageBG: #1f1f1f;
-    --pageBG-rgb: 31, 31, 31;
+    --pageBG: #121212;
+    --pageBG-rgb: 18, 18, 18;
 
     --systemPrimary: #ffffffeb;
     --systemSecondary: #ffffffa3;
