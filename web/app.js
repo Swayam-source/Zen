@@ -5,6 +5,17 @@
   const PLAY_SVG = '<polygon points="6 3 20 12 6 21 6 3"/>';
   const PAUSE_SVG = '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
 
+  const monoSvg = (glyph) =>
+    "data:image/svg+xml," +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 0 320 320">` +
+      `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#222226"/><stop offset="100%" stop-color="#0b0b0d"/></linearGradient></defs>` +
+      `<rect width="320" height="320" fill="url(#g)"/>` +
+      `<circle cx="160" cy="160" r="88" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>` +
+      `<text x="160" y="174" text-anchor="middle" fill="#ffffff" font-family="-apple-system,sans-serif" font-size="44" font-weight="600">${glyph}</text>` +
+      `</svg>`
+    );
+
   const CURATED_QUERIES = [
     "Cigarettes After Sex",
     "Radiohead",
@@ -14,9 +25,9 @@
   ];
 
   const PLACEHOLDER_SEEDS = [
-    { videoId: "demo-1", title: "Connect Extension to Stream", artist: "Load web/extension in Brave or Chrome", tag: "Companion Bridge", artwork: "https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=500&q=80", isPlaceholder: true },
-    { videoId: "demo-2", title: "Drop Local Audio Files", artist: "Supports MP3, FLAC, M4A & WAV offline", tag: "Instant Playback", artwork: "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&q=80", isPlaceholder: true },
-    { videoId: "demo-3", title: "Live Synced Lyrics & EQ", artist: "Word-timed lyrics + 5-band Web Audio EQ", tag: "Liquid Glass", artwork: "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=500&q=80", isPlaceholder: true }
+    { videoId: "demo-1", title: "Connect Companion Bridge", artist: "Load web/extension in Brave or Chrome", tag: "Step 1", artwork: monoSvg("Z"), isPlaceholder: true },
+    { videoId: "demo-2", title: "Direct YouTube Music Stream", artist: "Zero backend proxies or local downloads", tag: "Pure Stream", artwork: monoSvg("▶"), isPlaceholder: true },
+    { videoId: "demo-3", title: "Synced Lyrics & 5-Band EQ", artist: "Real-time lyrics + Web Audio DSP", tag: "Liquid Glass", artwork: monoSvg("≡"), isPlaceholder: true }
   ];
 
   const state = {
@@ -49,7 +60,7 @@
     $("sidebarExtDot").classList.add("connected");
     $("topExtDot").classList.add("connected");
     $("sidebarExtTitle").textContent = "Companion Connected";
-    $("sidebarExtSub").textContent = "YouTube Music bridge active";
+    $("sidebarExtSub").textContent = "YouTube Music stream active";
     $("topExtLabel").textContent = "Connected";
     $("setupBanner").classList.add("hidden");
   }
@@ -69,34 +80,6 @@
     });
   }
   window.postMessage({ source: "zen-web", type: "ZEN_PING" }, "*");
-
-  // IndexedDB Offline Cache
-  const dbPromise = new Promise((resolve) => {
-    const req = indexedDB.open("zen-offline-v2", 1);
-    req.onupgradeneeded = () => req.result.createObjectStore("tracks", { keyPath: "videoId" });
-    req.onsuccess = () => resolve(req.result);
-  });
-
-  async function saveOffline(track, url) {
-    const res = await fetch(url);
-    const blob = await res.blob();
-    const db = await dbPromise;
-    await new Promise((r, j) => {
-      const tx = db.transaction("tracks", "readwrite");
-      tx.objectStore("tracks").put({ ...track, blob });
-      tx.oncomplete = r;
-      tx.onerror = j;
-    });
-    $("saveOfflineBtn").style.color = "#30d158";
-  }
-
-  async function getOfflineTracks() {
-    const db = await dbPromise;
-    return new Promise((r) => {
-      const req = db.transaction("tracks", "readonly").objectStore("tracks").getAll();
-      req.onsuccess = () => r(req.result || []);
-    });
-  }
 
   // Web Audio 5-Band EQ
   let audioCtx, filters = [];
@@ -128,7 +111,7 @@
     $("eqSliders").appendChild(div);
   });
 
-  // Dynamic Mesh Gradient Tinting from Cover Art
+  // Monochrome Luminance Mesh Tint from Cover Art
   function updateMeshFromArt(url) {
     if (!url) return;
     const img = new Image();
@@ -140,10 +123,13 @@
         const ctx = c.getContext("2d");
         ctx.drawImage(img, 0, 0, 16, 16);
         const d = ctx.getImageData(0, 0, 16, 16).data;
-        const rgba = (o, a) => `rgba(${d[o]}, ${d[o + 1]}, ${d[o + 2]}, ${a})`;
-        $("meshBg").style.setProperty("--m1", rgba(36, 0.34));
-        $("meshBg").style.setProperty("--m2", rgba(480, 0.28));
-        $("meshBg").style.setProperty("--m3", rgba(860, 0.24));
+        const lum = (o, a) => {
+          const v = Math.min(255, Math.round(0.299 * d[o] + 0.587 * d[o + 1] + 0.114 * d[o + 2]) + 40);
+          return `rgba(${v}, ${v}, ${v}, ${a})`;
+        };
+        $("meshBg").style.setProperty("--m1", lum(36, 0.16));
+        $("meshBg").style.setProperty("--m2", lum(480, 0.12));
+        $("meshBg").style.setProperty("--m3", lum(860, 0.10));
       } catch (_) {}
     };
     img.src = url;
@@ -181,12 +167,12 @@
     $("heroGrid").innerHTML = items.slice(0, 3).map((t, i) => `
       <div class="hero-card" data-hero="${i}">
         <img class="hero-card-bg" src="${t.artwork}" alt="" />
-        <div class="hero-tag">${t.tag || "Featured Selection"}</div>
+        <div class="hero-tag">${t.tag || "Featured Stream"}</div>
         <div class="hero-card-content">
           <img class="hero-card-art" src="${t.artwork}" alt="" />
           <div style="min-width:0;">
             <div style="font-size:16px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${t.title}</div>
-            <div style="font-size:13px;color:rgba(255,255,255,0.72);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${t.artist}</div>
+            <div style="font-size:13px;color:rgba(255,255,255,0.68);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${t.artist}</div>
           </div>
         </div>
       </div>
@@ -195,7 +181,7 @@
       card.onclick = () => {
         const item = items[Number(card.dataset.hero)];
         if (item.isPlaceholder) {
-          item.videoId === "demo-2" ? $("localFileInput").click() : $("extModal").classList.add("open");
+          $("extModal").classList.add("open");
         } else {
           state.queue = items;
           playAt(Number(card.dataset.hero));
@@ -224,7 +210,7 @@
       row.onclick = () => {
         const idx = Number(row.dataset.qi);
         if (tracks[idx].isPlaceholder) {
-          tracks[idx].videoId === "demo-2" ? $("localFileInput").click() : $("extModal").classList.add("open");
+          $("extModal").classList.add("open");
         } else {
           playAt(idx);
         }
@@ -279,10 +265,9 @@
     if (!track || track.isPlaceholder) return;
     state.index = idx;
 
-    $("miniCover").src = $("sheetArt").src = track.artwork || "";
+    $("miniCover").src = $("sheetArt").src = track.artwork || monoSvg("Z");
     $("miniTitle").textContent = $("sheetTitle").textContent = track.title;
     $("miniArtist").textContent = $("sheetArtist").textContent = track.artist;
-    $("saveOfflineBtn").style.color = "";
     updateMeshFromArt(track.artwork);
     renderQuickGrid(state.queue);
     loadLyrics(track);
@@ -290,17 +275,9 @@
     ensureEq();
     if (audioCtx.state === "suspended") await audioCtx.resume();
 
-    if (track.blob) {
-      audio.src = URL.createObjectURL(track.blob);
-      audio.play();
-      $("saveOfflineBtn").style.color = "#30d158";
-      return;
-    }
-
     const { streamUrl } = await callExt("RESOLVE_STREAM", { videoId: track.videoId });
     audio.src = streamUrl;
     await audio.play();
-    $("saveOfflineBtn").onclick = () => saveOffline(track, streamUrl);
   }
 
   async function loadHomeFeed() {
@@ -313,7 +290,7 @@
     try {
       const seed = CURATED_QUERIES[Math.floor(Math.random() * CURATED_QUERIES.length)];
       $("quickTitle").textContent = "Quick Picks";
-      $("quickSub").textContent = "Live from YouTube Music";
+      $("quickSub").textContent = "Streaming via YouTube Music";
       const { tracks } = await callExt("SEARCH_YTM", { query: seed });
       if (tracks && tracks.length) {
         renderHero(tracks.slice(0, 3).map((t, i) => ({ ...t, tag: ["Top Pick", "Featured", "Trending"][i] })));
@@ -340,37 +317,13 @@
     renderCardShelf((tracks || []).slice(3));
   }
 
-  // Local Audio Files Support (works even without extension)
-  $("importLocalBtn").onclick = $("bannerLocalBtn").onclick = () => $("localFileInput").click();
-  $("localFileInput").onchange = (e) => {
-    const files = Array.from(e.target.files || []);
-    if (!files.length) return;
-    const localTracks = files.map((file, i) => ({
-      videoId: `local-${Date.now()}-${i}`,
-      title: file.name.replace(/\.[^/.]+$/, ""),
-      artist: "Local Audio File",
-      artwork: "https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=500&q=80",
-      blob: file
-    }));
-    $("pageHeading").textContent = "Local Playback";
-    $("quickTitle").textContent = "Imported Files";
-    renderQuickGrid(localTracks);
-    playAt(0);
-  };
-
   // Navigation Views
   document.querySelectorAll("[data-view]").forEach((btn) => {
-    btn.onclick = async () => {
+    btn.onclick = () => {
       document.querySelectorAll(".nav-item").forEach((n) => n.classList.remove("active"));
       btn.classList.add("active");
       state.view = btn.dataset.view;
-      if (state.view === "offline") {
-        $("pageHeading").textContent = "Offline Library";
-        $("quickTitle").textContent = "Saved in Browser";
-        $("quickSub").textContent = "Available offline anytime";
-        const saved = await getOfflineTracks();
-        renderQuickGrid(saved.length ? saved : PLACEHOLDER_SEEDS);
-      } else if (state.view === "explore") {
+      if (state.view === "explore") {
         $("pageHeading").textContent = "Explore";
         runSearch("indie dream pop alternative");
       } else {
@@ -457,6 +410,5 @@
     if (audio.duration) audio.currentTime = (Number(e.target.value) / 1000) * audio.duration;
   };
 
-  // Boot initial screen immediately
   loadHomeFeed();
 })();
