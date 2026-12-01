@@ -691,18 +691,24 @@
     ensureEq();
     if (audioCtx.state === "suspended") await audioCtx.resume();
 
-    const info = await callExt("RESOLVE_STREAM", {
-      videoId: track.videoId,
-      quality: settings.quality
-    });
-    const kbps = Math.round((info.bitrate || 128000) / 1000);
-    const khz = ((Number(info.sampleRate) || 48000) / 1000).toFixed(1);
-    $("nerdStatsLine").textContent = `${info.codec || "opus"} · ${kbps} kbps · ${khz} kHz`;
-
-    audio.src = info.streamUrl;
-    audio.volume = Number($("volSlider").value);
-    await audio.play();
-    broadcastDiscordRpc();
+    try {
+      const info = await callExt("RESOLVE_STREAM", { videoId: track.videoId, quality: settings.quality });
+      const kbps = Math.round((info.bitrate || 128000) / 1000);
+      const khz = ((Number(info.sampleRate) || 48000) / 1000).toFixed(1);
+      $("nerdStatsLine").textContent = `${info.codec || "opus"} · ${kbps} kbps · ${khz} kHz`;
+      audio.src = info.streamUrl;
+      audio.volume = Number($("volSlider").value);
+      await audio.play();
+      state.failCount = 0;
+      broadcastDiscordRpc();
+    } catch (err) {
+      state.failCount = (state.failCount || 0) + 1;
+      if (state.failCount <= 3 && state.queue.length > 1) {
+        const nxt = nextIndex();
+        if (nxt >= 0 && nxt !== idx) return playAt(nxt);
+      }
+      state.failCount = 0;
+    }
   }
 
   function nextIndex() {
@@ -906,17 +912,12 @@
     $("playerSheet").classList.remove("is-playing");
     broadcastDiscordRpc();
   });
-  audio.addEventListener("ended", () => {
-    if (state.repeatMode === 2) {
-      audio.currentTime = 0;
-      audio.play();
-      return;
-    }
-    if (state.repeatMode === 1 || settings.autoplay) {
-      const idx = nextIndex();
-      if (idx >= 0) playAt(idx);
-    }
-  });
+  const advanceTrack = () => {
+    if (state.repeatMode === 2) { audio.currentTime = 0; audio.play().catch(() => {}); return; }
+    if (state.repeatMode === 1 || settings.autoplay) { const idx = nextIndex(); if (idx >= 0) playAt(idx); }
+  };
+  audio.addEventListener("ended", advanceTrack);
+  audio.addEventListener("error", () => { if (state.index >= 0 && (state.failCount || 0) < 3) { state.failCount = (state.failCount || 0) + 1; advanceTrack(); } });
   audio.addEventListener("timeupdate", () => {
     if (!audio.duration) return;
     const ratio = audio.currentTime / audio.duration;
