@@ -179,7 +179,7 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeUpdatePresence(
     jlong positionMs,
     jlong durationMs,
     jboolean showWhenPaused,
-    jstring listenUrl
+    jstring
 ) {
     std::lock_guard<std::recursive_mutex> lock(clientMutex);
     if (!client) return;
@@ -222,17 +222,6 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeUpdatePresence(
     }
 
     // Discord displays these to other users, but hides them on the owner's own profile.
-    const std::string listenLink = toString(env, listenUrl);
-    if (!listenLink.empty()) {
-        discordpp::ActivityButton listenButton;
-        listenButton.SetLabel("Listen on YouTube Music");
-        listenButton.SetUrl(listenLink);
-        activity.AddButton(std::move(listenButton));
-    }
-    discordpp::ActivityButton appButton;
-    appButton.SetLabel("Get Zen");
-    appButton.SetUrl("https://github.com/pxper_-source/Apple-Moozic");
-    activity.AddButton(std::move(appButton));
 
     client->UpdateRichPresence(std::move(activity), [](discordpp::ClientResult result) {
         if (!result.Successful()) logError("Discord rich presence update was rejected: " + result.Error());

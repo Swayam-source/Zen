@@ -22,7 +22,7 @@ class DiscordRPC(val context: Context, token: String) {
             else -> ""
         }
         val kind = when (activityType.lowercase()) { "playing" -> "Playing"; "watching" -> "Watching"; "competing" -> "Competing"; else -> "Listening" }
-        val url = if (button1Visible && Regex("[A-Za-z0-9_-]{11}").matches(song.videoId)) watchUrl(song) else ""
+        val url = ""
         DiscordNative.setStatus(status)
         DiscordNative.sendPresence(context, DiscordNative.Presence(
             name = activityName.ifBlank { DEFAULT_APP_NAME },
