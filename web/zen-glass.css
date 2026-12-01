@@ -701,3 +701,74 @@ html, body {
   .sheet-body { grid-template-columns: 1fr; gap: 20px; overflow-y: auto; }
   .sheet-artwork { max-width: 240px; }
 }
+
+
+/* Minimal Sidebar Footer (Zen Extension + Android App / Settings Row) */
+.sidebar-footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+}
+.ext-link-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.88);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 160ms ease, color 160ms ease;
+}
+.ext-link-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+.ext-link-row .status-dot {
+  margin-left: auto;
+}
+.sidebar-bottom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 0 10px;
+}
+.android-app-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: rgba(255, 255, 255, 0.72);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 500;
+  transition: color 160ms ease;
+}
+.android-app-link:hover {
+  color: #ffffff;
+}
+.sidebar-gear-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.72);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, transform 150ms ease;
+}
+.sidebar-gear-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+.sidebar-gear-btn:active {
+  transform: scale(0.92);
+}

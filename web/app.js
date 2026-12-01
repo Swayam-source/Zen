@@ -75,9 +75,8 @@
   function setExtConnectedUI() {
     $("sidebarExtDot").classList.add("connected");
     $("topExtDot").classList.add("connected");
-    $("sidebarExtTitle").textContent = "Companion Connected";
-    $("sidebarExtSub").textContent = "YouTube Music stream active";
-    $("topExtLabel").textContent = "Connected";
+    $("sidebarExtTitle").textContent = "Zen Extension";
+        $("topExtLabel").textContent = "Connected";
     $("setupBanner").classList.add("hidden");
   }
 
