@@ -21,7 +21,7 @@ const RECONNECT_MS = 2000;
  * the relay's half of `Bridge.subscribe`.
  */
 export default defineContentScript({
-  matches: ['http://localhost/*'],
+  matches: ["https://*.vercel.app/*", 'http://localhost/*'],
   include: ['firefox'],
   runAt: 'document_start',
   main() {
