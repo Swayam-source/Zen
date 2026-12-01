@@ -1,0 +1,580 @@
+]633;E;echo "=== 1. DISCORD_PARTNER_SDK.JAR BYTECODE ===";ee5a947c-77ad-44b4-9f84-a6cdc87a86c4]633;C=== 1. DISCORD_PARTNER_SDK.JAR BYTECODE ===
+Compiled from "DiscordSocialSdkInit.java"
+public class com.discord.socialsdk.DiscordSocialSdkInit {
+  private static android.app.Activity engineActivity;
+
+  public com.discord.socialsdk.DiscordSocialSdkInit();
+    Code:
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+
+  public static android.content.Context getApplicationContext();
+    Code:
+         0: getstatic     #7                  // Field engineActivity:Landroid/app/Activity;
+         3: invokevirtual #13                 // Method android/app/Activity.getApplicationContext:()Landroid/content/Context;
+         6: areturn
+
+  public static void setEngineActivity(android.app.Activity);
+    Code:
+         0: aload_0
+         1: putstatic     #7                  // Field engineActivity:Landroid/app/Activity;
+         4: aload_0
+         5: invokevirtual #13                 // Method android/app/Activity.getApplicationContext:()Landroid/content/Context;
+         8: astore_1
+         9: aload_1
+        10: invokestatic  #19                 // Method com/discord/org/webrtc/ContextUtils.initialize:(Landroid/content/Context;)V
+        13: aload_1
+        14: invokestatic  #25                 // Method nativeSetContext:(Landroid/content/Context;)V
+        17: return
+
+  private static native void nativeSetContext(android.content.Context);
+
+  public static android.app.Activity getEngineActivity();
+    Code:
+         0: getstatic     #7                  // Field engineActivity:Landroid/app/Activity;
+         3: areturn
+
+  static {};
+    Code:
+         0: ldc           #28                 // String DiscordSocialSdk
+         2: ldc           #30                 // String Loading native library
+         4: invokestatic  #32                 // Method android/util/Log.d:(Ljava/lang/String;Ljava/lang/String;)I
+         7: pop
+         8: ldc           #38                 // String discord_partner_sdk
+        10: invokestatic  #40                 // Method java/lang/System.loadLibrary:(Ljava/lang/String;)V
+        13: return
+}
+Compiled from "DiscordRpcClient.java"
+public class com.discord.socialsdk.DiscordRpcClient {
+  private static final java.lang.String TAG = "DiscordSocialSdk";
+
+  private static final java.lang.String RPC_SERVICE_ACTION = "com.discord.socialsdk.rpc.IDiscordRpcService";
+
+  private static final java.lang.String RPC_VERSION = "1";
+
+  private static final java.lang.String[] DISCORD_PACKAGES;
+
+  private static final int CLOSE_ABNORMAL = 1006;
+
+  private static final int INVALID_CLIENTID = 4000;
+
+  private final long nativeContext;
+
+  private final android.os.Handler mainHandler;
+
+  private com.discord.socialsdk.rpc.IDiscordRpcService service;
+
+  private com.discord.socialsdk.rpc.IDiscordRpcConnection rpcConnection;
+
+  private boolean bound;
+
+  private long pendingApplicationId;
+
+  private final com.discord.socialsdk.rpc.IDiscordRpcCallback$Stub callback;
+
+  private final android.content.ServiceConnection connection;
+
+  public com.discord.socialsdk.DiscordRpcClient(long);
+    Code:
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: aload_0
+         5: new           #7                  // class android/os/Handler
+         8: dup
+         9: invokestatic  #9                  // Method android/os/Looper.getMainLooper:()Landroid/os/Looper;
+        12: invokespecial #15                 // Method android/os/Handler."<init>":(Landroid/os/Looper;)V
+        15: putfield      #18                 // Field mainHandler:Landroid/os/Handler;
+        18: aload_0
+        19: iconst_0
+        20: putfield      #24                 // Field bound:Z
+        23: aload_0
+        24: lconst_0
+        25: putfield      #28                 // Field pendingApplicationId:J
+        28: aload_0
+        29: new           #32                 // class com/discord/socialsdk/DiscordRpcClient$1
+        32: dup
+        33: aload_0
+        34: invokespecial #34                 // Method com/discord/socialsdk/DiscordRpcClient$1."<init>":(Lcom/discord/socialsdk/DiscordRpcClient;)V
+        37: putfield      #37                 // Field callback:Lcom/discord/socialsdk/rpc/IDiscordRpcCallback$Stub;
+        40: aload_0
+        41: new           #41                 // class com/discord/socialsdk/DiscordRpcClient$2
+        44: dup
+        45: aload_0
+        46: invokespecial #43                 // Method com/discord/socialsdk/DiscordRpcClient$2."<init>":(Lcom/discord/socialsdk/DiscordRpcClient;)V
+        49: putfield      #44                 // Field connection:Landroid/content/ServiceConnection;
+        52: aload_0
+        53: lload_1
+        54: putfield      #48                 // Field nativeContext:J
+        57: return
+
+  public void connect(long);
+    Code:
+         0: aload_0
+         1: getfield      #18                 // Field mainHandler:Landroid/os/Handler;
+         4: aload_0
+         5: lload_1
+         6: invokedynamic #51,  0             // InvokeDynamic #0:run:(Lcom/discord/socialsdk/DiscordRpcClient;J)Ljava/lang/Runnable;
+        11: invokevirtual #55                 // Method android/os/Handler.post:(Ljava/lang/Runnable;)Z
+        14: pop
+        15: return
+
+  public void sendFrame(java.lang.String);
+    Code:
+         0: aload_0
+         1: getfield      #18                 // Field mainHandler:Landroid/os/Handler;
+         4: aload_0
+         5: aload_1
+         6: invokedynamic #59,  0             // InvokeDynamic #1:run:(Lcom/discord/socialsdk/DiscordRpcClient;Ljava/lang/String;)Ljava/lang/Runnable;
+        11: invokevirtual #55                 // Method android/os/Handler.post:(Ljava/lang/Runnable;)Z
+        14: pop
+        15: return
+
+  public void disconnect();
+    Code:
+         0: aload_0
+         1: getfield      #18                 // Field mainHandler:Landroid/os/Handler;
+         4: aload_0
+         5: invokedynamic #62,  0             // InvokeDynamic #2:run:(Lcom/discord/socialsdk/DiscordRpcClient;)Ljava/lang/Runnable;
+        10: invokevirtual #55                 // Method android/os/Handler.post:(Ljava/lang/Runnable;)Z
+        13: pop
+        14: return
+
+  private android.content.Intent resolveServiceIntent(android.content.Context);
+    Code:
+         0: getstatic     #65                 // Field DISCORD_PACKAGES:[Ljava/lang/String;
+         3: astore_2
+         4: aload_2
+         5: arraylength
+         6: istore_3
+         7: iconst_0
+         8: istore        4
+        10: iload         4
+        12: iload_3
+        13: if_icmpge     60
+        16: aload_2
+        17: iload         4
+        19: aaload
+        20: astore        5
+        22: new           #69                 // class android/content/Intent
+        25: dup
+        26: ldc           #71                 // String com.discord.socialsdk.rpc.IDiscordRpcService
+        28: invokespecial #73                 // Method android/content/Intent."<init>":(Ljava/lang/String;)V
+        31: aload         5
+        33: invokevirtual #76                 // Method android/content/Intent.setPackage:(Ljava/lang/String;)Landroid/content/Intent;
+        36: astore        6
+        38: aload_1
+        39: invokevirtual #80                 // Method android/content/Context.getPackageManager:()Landroid/content/pm/PackageManager;
+        42: aload         6
+        44: iconst_0
+        45: invokevirtual #86                 // Method android/content/pm/PackageManager.resolveService:(Landroid/content/Intent;I)Landroid/content/pm/ResolveInfo;
+        48: ifnull        54
+        51: aload         6
+        53: areturn
+        54: iinc          4, 1
+        57: goto          10
+        60: aconst_null
+        61: areturn
+
+  private native void nativeOnConnected(long);
+
+  private native void nativeOnFrame(long, java.lang.String);
+
+  private native void nativeOnClose(long, int, java.lang.String);
+
+  protected native void nativeFinalize(long);
+
+  protected void finalize();
+    Code:
+         0: aload_0
+         1: aload_0
+         2: getfield      #48                 // Field nativeContext:J
+         5: invokevirtual #92                 // Method nativeFinalize:(J)V
+         8: return
+
+  private void lambda$disconnect$2();
+    Code:
+         0: aload_0
+         1: getfield      #96                 // Field rpcConnection:Lcom/discord/socialsdk/rpc/IDiscordRpcConnection;
+         4: astore_1
+         5: aload_1
+         6: ifnull        19
+         9: aload_1
+        10: invokeinterface #100,  1          // InterfaceMethod com/discord/socialsdk/rpc/IDiscordRpcConnection.disconnect:()V
+        15: goto          19
+        18: astore_2
+        19: aload_0
+        20: getfield      #24                 // Field bound:Z
+        23: ifeq          45
+        26: invokestatic  #107                // Method com/discord/socialsdk/DiscordSocialSdkInit.getEngineActivity:()Landroid/app/Activity;
+        29: aload_0
+        30: getfield      #44                 // Field connection:Landroid/content/ServiceConnection;
+        33: invokevirtual #113                // Method android/app/Activity.unbindService:(Landroid/content/ServiceConnection;)V
+        36: goto          40
+        39: astore_2
+        40: aload_0
+        41: iconst_0
+        42: putfield      #24                 // Field bound:Z
+        45: aload_0
+        46: aconst_null
+        47: putfield      #96                 // Field rpcConnection:Lcom/discord/socialsdk/rpc/IDiscordRpcConnection;
+        50: aload_0
+        51: aconst_null
+        52: putfield      #121                // Field service:Lcom/discord/socialsdk/rpc/IDiscordRpcService;
+        55: return
+      Exception table:
+         from    to  target type
+             9    15    18   Class android/os/RemoteException
+            26    36    39   Class java/lang/IllegalArgumentException
+
+  private void lambda$sendFrame$1(java.lang.String);
+    Code:
+         0: aload_0
+         1: getfield      #96                 // Field rpcConnection:Lcom/discord/socialsdk/rpc/IDiscordRpcConnection;
+         4: astore_2
+         5: aload_2
+         6: ifnonnull     10
+         9: return
+        10: aload_2
+        11: aload_1
+        12: invokeinterface #125,  2          // InterfaceMethod com/discord/socialsdk/rpc/IDiscordRpcConnection.sendFrame:(Ljava/lang/String;)V
+        17: goto          30
+        20: astore_3
+        21: ldc           #128                // String DiscordSocialSdk
+        23: ldc           #130                // String sendFrame failed
+        25: aload_3
+        26: invokestatic  #132                // Method android/util/Log.e:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+        29: pop
+        30: return
+      Exception table:
+         from    to  target type
+            10    17    20   Class android/os/RemoteException
+
+  private void lambda$connect$0(long);
+    Code:
+         0: aload_0
+         1: lload_1
+         2: putfield      #28                 // Field pendingApplicationId:J
+         5: invokestatic  #107                // Method com/discord/socialsdk/DiscordSocialSdkInit.getEngineActivity:()Landroid/app/Activity;
+         8: astore_3
+         9: aload_0
+        10: aload_3
+        11: invokevirtual #138                // Method resolveServiceIntent:(Landroid/content/Context;)Landroid/content/Intent;
+        14: astore        4
+        16: aload         4
+        18: ifnonnull     35
+        21: aload_0
+        22: aload_0
+        23: getfield      #48                 // Field nativeContext:J
+        26: sipush        4000
+        29: ldc           #142                // String Discord client not installed
+        31: invokevirtual #144                // Method nativeOnClose:(JILjava/lang/String;)V
+        34: return
+        35: aload_0
+        36: aload_3
+        37: aload         4
+        39: aload_0
+        40: getfield      #44                 // Field connection:Landroid/content/ServiceConnection;
+        43: iconst_1
+        44: invokevirtual #148                // Method android/content/Context.bindService:(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z
+        47: putfield      #24                 // Field bound:Z
+        50: aload_0
+        51: getfield      #24                 // Field bound:Z
+        54: ifne          70
+        57: aload_0
+        58: aload_0
+        59: getfield      #48                 // Field nativeContext:J
+        62: sipush        1006
+        65: ldc           #152                // String bindService returned false
+        67: invokevirtual #144                // Method nativeOnClose:(JILjava/lang/String;)V
+        70: goto          98
+        73: astore        5
+        75: ldc           #128                // String DiscordSocialSdk
+        77: ldc           #156                // String bindService denied
+        79: aload         5
+        81: invokestatic  #132                // Method android/util/Log.e:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+        84: pop
+        85: aload_0
+        86: aload_0
+        87: getfield      #48                 // Field nativeContext:J
+        90: sipush        1006
+        93: ldc           #156                // String bindService denied
+        95: invokevirtual #144                // Method nativeOnClose:(JILjava/lang/String;)V
+        98: return
+      Exception table:
+         from    to  target type
+            35    70    73   Class java/lang/SecurityException
+
+  static {};
+    Code:
+         0: iconst_1
+         1: anewarray     #158                // class java/lang/String
+         4: dup
+         5: iconst_0
+         6: ldc           #160                // String com.discord
+         8: aastore
+         9: putstatic     #65                 // Field DISCORD_PACKAGES:[Ljava/lang/String;
+        12: return
+}
+Compiled from "NativeCalls.java"
+public class com.discord.socialsdk.NativeCalls {
+  private static final java.lang.String TAG = "DiscordSocialSdk";
+
+  private static com.discord.socialsdk.DiscordAudioManagerInterface audioManager;
+
+  public com.discord.socialsdk.NativeCalls();
+    Code:
+         0: aload_0
+         1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+         4: return
+
+  public static void initializeAudioManager();
+    Code:
+         0: getstatic     #7                  // Field audioManager:Lcom/discord/socialsdk/DiscordAudioManagerInterface;
+         3: ifnonnull     35
+         6: getstatic     #13                 // Field android/os/Build$VERSION.SDK_INT:I
+         9: bipush        31
+        11: if_icmplt     26
+        14: invokestatic  #21                 // Method com/discord/socialsdk/DiscordSocialSdkInit.getEngineActivity:()Landroid/app/Activity;
+        17: invokestatic  #27                 // Method com/discord/socialsdk/DiscordAudioManager.getInstance:(Landroid/content/Context;)Lcom/discord/socialsdk/DiscordAudioManager;
+        20: putstatic     #7                  // Field audioManager:Lcom/discord/socialsdk/DiscordAudioManagerInterface;
+        23: goto          35
+        26: invokestatic  #21                 // Method com/discord/socialsdk/DiscordSocialSdkInit.getEngineActivity:()Landroid/app/Activity;
+        29: invokestatic  #33                 // Method com/discord/socialsdk/DiscordAudioManagerLegacy.getInstance:(Landroid/content/Context;)Lcom/discord/socialsdk/DiscordAudioManagerLegacy;
+        32: putstatic     #7                  // Field audioManager:Lcom/discord/socialsdk/DiscordAudioManagerInterface;
+        35: return
+
+  public static void setActiveCall(boolean);
+    Code:
+         0: new           #38                 // class android/os/Handler
+         3: dup
+         4: invokestatic  #40                 // Method android/os/Looper.getMainLooper:()Landroid/os/Looper;
+         7: invokespecial #46                 // Method android/os/Handler."<init>":(Landroid/os/Looper;)V
+        10: iload_0
+        11: invokedynamic #49,  0             // InvokeDynamic #0:run:(Z)Ljava/lang/Runnable;
+        16: invokevirtual #53                 // Method android/os/Handler.post:(Ljava/lang/Runnable;)Z
+        19: pop
+        20: return
+
+  private static void setActiveCallOnMainThread(boolean);
+    Code:
+         0: getstatic     #7                  // Field audioManager:Lcom/discord/socialsdk/DiscordAudioManagerInterface;
+         3: ifnonnull     9
+         6: invokestatic  #57                 // Method initializeAudioManager:()V
+         9: getstatic     #7                  // Field audioManager:Lcom/discord/socialsdk/DiscordAudioManagerInterface;
+        12: iload_0
+        13: invokevirtual #60                 // Method com/discord/socialsdk/DiscordAudioManagerInterface.setActiveCall:(Z)V
+        16: return
+
+  public static void setPreventCommsForBluetooth(boolean);
+    Code:
+         0: new           #38                 // class android/os/Handler
+         3: dup
+         4: invokestatic  #40                 // Method android/os/Looper.getMainLooper:()Landroid/os/Looper;
+         7: invokespecial #46                 // Method android/os/Handler."<init>":(Landroid/os/Looper;)V
+        10: iload_0
+        11: invokedynamic #66,  0             // InvokeDynamic #1:run:(Z)Ljava/lang/Runnable;
+        16: invokevirtual #53                 // Method android/os/Handler.post:(Ljava/lang/Runnable;)Z
+        19: pop
+        20: return
+
+  private static void setPreventCommsForBluetoothOnMainThread(boolean);
+    Code:
+         0: getstatic     #7                  // Field audioManager:Lcom/discord/socialsdk/DiscordAudioManagerInterface;
+         3: ifnonnull     9
+         6: invokestatic  #57                 // Method initializeAudioManager:()V
+         9: getstatic     #7                  // Field audioManager:Lcom/discord/socialsdk/DiscordAudioManagerInterface;
+        12: iload_0
+        13: invokevirtual #67                 // Method com/discord/socialsdk/DiscordAudioManagerInterface.setPreventCommsForBluetooth:(Z)V
+        16: return
+
+  public static boolean authorize(java.lang.String, com.discord.socialsdk.AuthenticationClientCallback);
+    Code:
+         0: new           #38                 // class android/os/Handler
+         3: dup
+         4: invokestatic  #40                 // Method android/os/Looper.getMainLooper:()Landroid/os/Looper;
+         7: invokespecial #46                 // Method android/os/Handler."<init>":(Landroid/os/Looper;)V
+        10: aload_0
+        11: aload_1
+        12: invokedynamic #70,  0             // InvokeDynamic #2:run:(Ljava/lang/String;Lcom/discord/socialsdk/AuthenticationClientCallback;)Ljava/lang/Runnable;
+        17: invokevirtual #53                 // Method android/os/Handler.post:(Ljava/lang/Runnable;)Z
+        20: pop
+        21: iconst_1
+        22: ireturn
+
+  public static void startForegroundService();
+    Code:
+         0: new           #38                 // class android/os/Handler
+         3: dup
+         4: invokestatic  #40                 // Method android/os/Looper.getMainLooper:()Landroid/os/Looper;
+         7: invokespecial #46                 // Method android/os/Handler."<init>":(Landroid/os/Looper;)V
+        10: invokedynamic #73,  0             // InvokeDynamic #3:run:()Ljava/lang/Runnable;
+        15: invokevirtual #53                 // Method android/os/Handler.post:(Ljava/lang/Runnable;)Z
+        18: pop
+        19: return
+
+  public static void stopForegroundService();
+    Code:
+         0: new           #38                 // class android/os/Handler
+         3: dup
+         4: invokestatic  #40                 // Method android/os/Looper.getMainLooper:()Landroid/os/Looper;
+         7: invokespecial #46                 // Method android/os/Handler."<init>":(Landroid/os/Looper;)V
+        10: invokedynamic #76,  0             // InvokeDynamic #4:run:()Ljava/lang/Runnable;
+        15: invokevirtual #53                 // Method android/os/Handler.post:(Ljava/lang/Runnable;)Z
+        18: pop
+        19: return
+
+  public static void openUrl(java.lang.String);
+    Code:
+         0: new           #38                 // class android/os/Handler
+         3: dup
+         4: invokestatic  #40                 // Method android/os/Looper.getMainLooper:()Landroid/os/Looper;
+         7: invokespecial #46                 // Method android/os/Handler."<init>":(Landroid/os/Looper;)V
+        10: aload_0
+        11: invokedynamic #77,  0             // InvokeDynamic #5:run:(Ljava/lang/String;)Ljava/lang/Runnable;
+        16: invokevirtual #53                 // Method android/os/Handler.post:(Ljava/lang/Runnable;)Z
+        19: pop
+        20: return
+
+  public static boolean isDiscordAppInstalled();
+    Code:
+         0: invokestatic  #21                 // Method com/discord/socialsdk/DiscordSocialSdkInit.getEngineActivity:()Landroid/app/Activity;
+         3: astore_0
+         4: iconst_2
+         5: anewarray     #80                 // class java/lang/String
+         8: dup
+         9: iconst_0
+        10: ldc           #82                 // String com.discord
+        12: aastore
+        13: dup
+        14: iconst_1
+        15: ldc           #84                 // String com.discord.debug
+        17: aastore
+        18: astore_1
+        19: aload_1
+        20: astore_2
+        21: aload_2
+        22: arraylength
+        23: istore_3
+        24: iconst_0
+        25: istore        4
+        27: iload         4
+        29: iload_3
+        30: if_icmpge     63
+        33: aload_2
+        34: iload         4
+        36: aaload
+        37: astore        5
+        39: aload_0
+        40: invokevirtual #86                 // Method android/content/Context.getPackageManager:()Landroid/content/pm/PackageManager;
+        43: aload         5
+        45: iconst_0
+        46: invokevirtual #92                 // Method android/content/pm/PackageManager.getPackageInfo:(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;
+        49: pop
+        50: iconst_1
+        51: ireturn
+        52: astore        6
+        54: goto          57
+        57: iinc          4, 1
+        60: goto          27
+        63: iconst_0
+        64: ireturn
+      Exception table:
+         from    to  target type
+            39    51    52   Class java/lang/Exception
+
+  public static java.lang.String getPackageName();
+    Code:
+         0: invokestatic  #21                 // Method com/discord/socialsdk/DiscordSocialSdkInit.getEngineActivity:()Landroid/app/Activity;
+         3: astore_0
+         4: aload_0
+         5: ifnonnull     11
+         8: ldc           #100                // String
+        10: areturn
+        11: aload_0
+        12: invokevirtual #102                // Method android/app/Activity.getPackageName:()Ljava/lang/String;
+        15: areturn
+
+  private static void lambda$openUrl$5(java.lang.String);
+    Code:
+         0: new           #108                // class android/content/Intent
+         3: dup
+         4: ldc           #110                // String android.intent.action.VIEW
+         6: aload_0
+         7: invokestatic  #112                // Method android/net/Uri.parse:(Ljava/lang/String;)Landroid/net/Uri;
+        10: invokespecial #118                // Method android/content/Intent."<init>":(Ljava/lang/String;Landroid/net/Uri;)V
+        13: astore_1
+        14: invokestatic  #21                 // Method com/discord/socialsdk/DiscordSocialSdkInit.getEngineActivity:()Landroid/app/Activity;
+        17: aload_1
+        18: invokevirtual #121                // Method android/app/Activity.startActivity:(Landroid/content/Intent;)V
+        21: return
+
+  private static void lambda$stopForegroundService$4();
+    Code:
+         0: invokestatic  #21                 // Method com/discord/socialsdk/DiscordSocialSdkInit.getEngineActivity:()Landroid/app/Activity;
+         3: invokestatic  #125                // Method com/discord/socialsdk/ForegroundService.stop:(Landroid/app/Activity;)V
+         6: return
+
+  private static void lambda$startForegroundService$3();
+    Code:
+         0: invokestatic  #21                 // Method com/discord/socialsdk/DiscordSocialSdkInit.getEngineActivity:()Landroid/app/Activity;
+         3: invokestatic  #131                // Method com/discord/socialsdk/ForegroundService.start:(Landroid/app/Activity;)V
+         6: return
+
+  private static void lambda$authorize$2(java.lang.String, com.discord.socialsdk.AuthenticationClientCallback);
+    Code:
+         0: invokestatic  #21                 // Method com/discord/socialsdk/DiscordSocialSdkInit.getEngineActivity:()Landroid/app/Activity;
+         3: aload_0
+         4: aload_1
+         5: invokestatic  #134                // Method com/discord/socialsdk/AuthenticationActivity.authorize:(Landroid/app/Activity;Ljava/lang/String;Lcom/discord/socialsdk/AuthenticationClientCallback;)V
+         8: return
+
+  private static void lambda$setPreventCommsForBluetooth$1(boolean);
+    Code:
+         0: iload_0
+         1: invokestatic  #140                // Method setPreventCommsForBluetoothOnMainThread:(Z)V
+         4: return
+
+  private static void lambda$setActiveCall$0(boolean);
+    Code:
+         0: iload_0
+         1: invokestatic  #143                // Method setActiveCallOnMainThread:(Z)V
+         4: return
+}
+=== 2. OBSERVE DISCORD IN PLAYBACK SERVICE ===
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1928-        audioManager?.registerAudioDeviceCallback(outputDeviceCallback, null)
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1929-        applyOutputRoute()
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1930-
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1931-        AppSettings.audioSessionId.value = exoPlayer.audioSessionId
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1932-        applySettings(exoPlayer)
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1933-        applySettings(sparePlayer)
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1934-        observeSettings()
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1935-        observeScrobbling()
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt:1936:        observeDiscord()
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1937-        watchSleepTimer()
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1938-        val restored = if (PartyPersonalQueueStash.hasStash()) {
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1939-            val stashed = PartyPersonalQueueStash.load()
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1940-            PartyPersonalQueueStash.clear()
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1941-            if (stashed != null && stashed.songs.isNotEmpty()) {
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1942-                persistedQueueStart = 0
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1943-                exoPlayer.setMediaItems(stashed.songs.map { it.toMediaItem() }, stashed.index, stashed.positionMs)
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-1944-                true
+--
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8456-     * decide what it *says* change.
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8457-     *
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8458-     * Two collectors rather than one because the two do different work. The
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8459-     * account and the master switch can only be honoured by building or tearing
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8460-     * down a connection; everything else is a field in a payload that can be
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8461-     * re-sent over the connection already open. Combining them would reconnect
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8462-     * the socket every time the user typed a character into a button label.
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8463-     */
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt:8464:    private fun observeDiscord() {
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8465-        scope.launch {
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8466-            combine(
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8467-                AppSettings.discordToken,
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8468-                AppSettings.discordRpcEnabled,
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8469-            ) { token, enabled -> token.takeIf { enabled && it.isNotBlank() } }
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8470-                .distinctUntilChanged()
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8471-                .collectLatest { token ->
+app/src/main/java/com/music/bitchord/playback/PlaybackService.kt-8472-                    // Torn down before anything is built, so switching accounts
+=== 3. ANDROIDMANIFEST QUERIES ===

@@ -8466,7 +8466,7 @@ class PlaybackService : MediaLibraryService() {
             combine(
                 AppSettings.discordToken,
                 AppSettings.discordRpcEnabled,
-            ) { token, enabled -> token.takeIf { enabled && it.isNotBlank() } }
+            ) { token, enabled -> if (enabled) token.ifBlank { "sdk" } else null }
                 .distinctUntilChanged()
                 .collectLatest { token ->
                     // Torn down before anything is built, so switching accounts

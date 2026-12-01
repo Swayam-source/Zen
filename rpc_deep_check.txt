@@ -1,0 +1,520 @@
+]633;E;echo "=== 1. AUTHENTICATION ACTIVITY & RPC CALLBACKS ===";ee5a947c-77ad-44b4-9f84-a6cdc87a86c4]633;C=== 1. AUTHENTICATION ACTIVITY & RPC CALLBACKS ===
+Compiled from "AuthenticationActivity.java"
+public class com.discord.socialsdk.AuthenticationActivity extends android.app.Activity {
+  private static final java.lang.String CALLBACK_SCHEME_PREFIX = "discord-";
+
+  private static final java.lang.String CALLBACK_PATH = "/authorize/callback";
+
+  private static com.discord.socialsdk.AuthenticationClientCallback currentCallback;
+
+  private boolean completed;
+
+  private boolean hasResumedBefore;
+
+  private com.discord.socialsdk.AuthenticationClientCallback nativeCallback;
+
+  public com.discord.socialsdk.AuthenticationActivity();
+    Code:
+         0: aload_0
+         1: invokespecial #1                  // Method android/app/Activity."<init>":()V
+         4: aload_0
+         5: iconst_0
+         6: putfield      #7                  // Field completed:Z
+         9: aload_0
+        10: iconst_0
+        11: putfield      #13                 // Field hasResumedBefore:Z
+        14: return
+
+  public static void authorize(android.app.Activity, java.lang.String, com.discord.socialsdk.AuthenticationClientCallback);
+    Code:
+         0: getstatic     #16                 // Field currentCallback:Lcom/discord/socialsdk/AuthenticationClientCallback;
+         3: ifnull        18
+         6: getstatic     #16                 // Field currentCallback:Lcom/discord/socialsdk/AuthenticationClientCallback;
+         9: ldc           #20                 // String canceled
+        11: ldc           #22                 // String
+        13: ldc           #22                 // String
+        15: invokevirtual #24                 // Method com/discord/socialsdk/AuthenticationClientCallback.onAuthorizationComplete:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+        18: aload_2
+        19: putstatic     #16                 // Field currentCallback:Lcom/discord/socialsdk/AuthenticationClientCallback;
+        22: new           #30                 // class android/content/Intent
+        25: dup
+        26: aload_0
+        27: ldc           #8                  // class com/discord/socialsdk/AuthenticationActivity
+        29: invokespecial #32                 // Method android/content/Intent."<init>":(Landroid/content/Context;Ljava/lang/Class;)V
+        32: astore_3
+        33: aload_3
+        34: aload_1
+        35: invokestatic  #35                 // Method android/net/Uri.parse:(Ljava/lang/String;)Landroid/net/Uri;
+        38: invokevirtual #41                 // Method android/content/Intent.setData:(Landroid/net/Uri;)Landroid/content/Intent;
+        41: pop
+        42: aload_0
+        43: aload_3
+        44: invokevirtual #45                 // Method android/app/Activity.startActivity:(Landroid/content/Intent;)V
+        47: return
+
+  protected void onCreate(android.os.Bundle);
+    Code:
+         0: aload_0
+         1: invokevirtual #49                 // Method getWindow:()Landroid/view/Window;
+         4: astore_2
+         5: aload_2
+         6: invokevirtual #53                 // Method android/view/Window.getDecorView:()Landroid/view/View;
+         9: astore_3
+        10: aload_2
+        11: iconst_0
+        12: invokestatic  #59                 // Method androidx/core/view/WindowCompat.setDecorFitsSystemWindows:(Landroid/view/Window;Z)V
+        15: new           #65                 // class androidx/core/view/WindowInsetsControllerCompat
+        18: dup
+        19: aload_2
+        20: aload_3
+        21: invokespecial #67                 // Method androidx/core/view/WindowInsetsControllerCompat."<init>":(Landroid/view/Window;Landroid/view/View;)V
+        24: astore        4
+        26: aload         4
+        28: invokestatic  #70                 // Method androidx/core/view/WindowInsetsCompat$Type.systemBars:()I
+        31: invokevirtual #76                 // Method androidx/core/view/WindowInsetsControllerCompat.hide:(I)V
+        34: aload         4
+        36: iconst_2
+        37: invokevirtual #80                 // Method androidx/core/view/WindowInsetsControllerCompat.setSystemBarsBehavior:(I)V
+        40: getstatic     #83                 // Field android/os/Build$VERSION.SDK_INT:I
+        43: bipush        28
+        45: if_icmplt     56
+        48: aload_2
+        49: invokevirtual #89                 // Method android/view/Window.getAttributes:()Landroid/view/WindowManager$LayoutParams;
+        52: iconst_1
+        53: putfield      #95                 // Field android/view/WindowManager$LayoutParams.layoutInDisplayCutoutMode:I
+        56: aload_0
+        57: aload_1
+        58: invokespecial #98                 // Method android/app/Activity.onCreate:(Landroid/os/Bundle;)V
+        61: iconst_0
+        62: istore        5
+        64: aload_1
+        65: ifnull        93
+        68: aload_0
+        69: aload_1
+        70: ldc           #102                // String has-resumed-before
+        72: iconst_0
+        73: invokevirtual #104                // Method android/os/Bundle.getBoolean:(Ljava/lang/String;Z)Z
+        76: putfield      #13                 // Field hasResumedBefore:Z
+        79: aload_0
+        80: aload_1
+        81: ldc           #110                // String completed
+        83: iconst_0
+        84: invokevirtual #104                // Method android/os/Bundle.getBoolean:(Ljava/lang/String;Z)Z
+        87: putfield      #7                  // Field completed:Z
+        90: iconst_1
+        91: istore        5
+        93: aload_0
+        94: getstatic     #16                 // Field currentCallback:Lcom/discord/socialsdk/AuthenticationClientCallback;
+        97: putfield      #111                // Field nativeCallback:Lcom/discord/socialsdk/AuthenticationClientCallback;
+       100: aload_0
+       101: getfield      #7                  // Field completed:Z
+       104: ifeq          112
+       107: aload_0
+       108: invokevirtual #114                // Method finish:()V
+       111: return
+       112: iload         5
+       114: ifne          254
+       117: aload_0
+       118: invokevirtual #117                // Method getIntent:()Landroid/content/Intent;
+       121: invokevirtual #121                // Method android/content/Intent.getData:()Landroid/net/Uri;
+       124: astore        6
+       126: new           #30                 // class android/content/Intent
+       129: dup
+       130: ldc           #125                // String android.intent.action.VIEW
+       132: aload         6
+       134: invokespecial #127                // Method android/content/Intent."<init>":(Ljava/lang/String;Landroid/net/Uri;)V
+       137: astore        7
+       139: aload         6
+       141: invokevirtual #130                // Method android/net/Uri.toString:()Ljava/lang/String;
+       144: ldc           #134                // String https://discord.com/oauth2/authorize
+       146: invokevirtual #136                // Method java/lang/String.startsWith:(Ljava/lang/String;)Z
+       149: ifeq          181
+       152: aload         6
+       154: invokevirtual #130                // Method android/net/Uri.toString:()Ljava/lang/String;
+       157: ldc           #142                // String https://discord.com
+       159: ldc           #144                // String discord://action
+       161: invokevirtual #146                // Method java/lang/String.replace:(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;
+       164: astore        8
+       166: aload         8
+       168: invokestatic  #35                 // Method android/net/Uri.parse:(Ljava/lang/String;)Landroid/net/Uri;
+       171: astore        9
+       173: aload         7
+       175: aload         9
+       177: invokevirtual #41                 // Method android/content/Intent.setData:(Landroid/net/Uri;)Landroid/content/Intent;
+       180: pop
+       181: aload_0
+       182: aload         7
+       184: invokevirtual #150                // Method startActivity:(Landroid/content/Intent;)V
+       187: goto          254
+       190: astore        7
+       192: aload_0
+       193: aload         6
+       195: invokevirtual #153                // Method launch:(Landroid/net/Uri;)Z
+       198: ifne          254
+       201: new           #30                 // class android/content/Intent
+       204: dup
+       205: ldc           #125                // String android.intent.action.VIEW
+       207: aload         6
+       209: invokespecial #127                // Method android/content/Intent."<init>":(Ljava/lang/String;Landroid/net/Uri;)V
+       212: astore        8
+       214: aload_0
+       215: aload         8
+       217: invokevirtual #150                // Method startActivity:(Landroid/content/Intent;)V
+       220: goto          254
+       223: astore        8
+       225: ldc           #157                // String AuthenticationActivity
+       227: ldc           #159                // String No activity found to handle the authorization intent
+       229: aload         8
+       231: invokestatic  #161                // Method android/util/Log.e:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+       234: pop
+       235: aload_0
+       236: ldc           #167                // String no_browser_available
+       238: ldc           #22                 // String
+       240: ldc           #22                 // String
+       242: invokevirtual #169                // Method onAuthorizationComplete:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+       245: aload_0
+       246: iconst_1
+       247: putfield      #7                  // Field completed:Z
+       250: aload_0
+       251: invokevirtual #114                // Method finish:()V
+       254: return
+      Exception table:
+         from    to  target type
+           126   187   190   Class android/content/ActivityNotFoundException
+           201   220   223   Class android/content/ActivityNotFoundException
+
+  protected void onNewIntent(android.content.Intent);
+    Code:
+         0: aload_0
+         1: aload_1
+         2: invokespecial #170                // Method android/app/Activity.onNewIntent:(Landroid/content/Intent;)V
+         5: aload_0
+         6: aload_1
+         7: invokevirtual #173                // Method setIntent:(Landroid/content/Intent;)V
+        10: return
+
+  protected void onResume();
+    Code:
+         0: aload_0
+         1: invokespecial #176                // Method android/app/Activity.onResume:()V
+         4: aload_0
+         5: aload_0
+         6: invokevirtual #117                // Method getIntent:()Landroid/content/Intent;
+         9: invokevirtual #179                // Method handleIntentReceived:(Landroid/content/Intent;)Z
+        12: ifeq          20
+        15: aload_0
+        16: invokevirtual #114                // Method finish:()V
+        19: return
+        20: aload_0
+        21: getfield      #13                 // Field hasResumedBefore:Z
+        24: ifne          33
+        27: aload_0
+        28: iconst_1
+        29: putfield      #13                 // Field hasResumedBefore:Z
+        32: return
+        33: aload_0
+        34: invokevirtual #114                // Method finish:()V
+        37: return
+
+  protected void onSaveInstanceState(android.os.Bundle);
+    Code:
+         0: aload_1
+         1: ldc           #102                // String has-resumed-before
+         3: aload_0
+         4: getfield      #13                 // Field hasResumedBefore:Z
+         7: invokevirtual #183                // Method android/os/Bundle.putBoolean:(Ljava/lang/String;Z)V
+        10: aload_1
+        11: ldc           #110                // String completed
+        13: aload_0
+        14: getfield      #7                  // Field completed:Z
+        17: invokevirtual #183                // Method android/os/Bundle.putBoolean:(Ljava/lang/String;Z)V
+        20: aload_0
+        21: aload_1
+        22: invokespecial #187                // Method android/app/Activity.onSaveInstanceState:(Landroid/os/Bundle;)V
+        25: return
+
+  private boolean handleIntentReceived(android.content.Intent);
+    Code:
+         0: aload_1
+         1: invokevirtual #121                // Method android/content/Intent.getData:()Landroid/net/Uri;
+         4: astore_2
+         5: aload_2
+         6: ifnonnull     11
+         9: iconst_0
+        10: ireturn
+        11: aload_0
+        12: getfield      #7                  // Field completed:Z
+        15: ifne          124
+        18: aload_2
+        19: invokevirtual #190                // Method android/net/Uri.getScheme:()Ljava/lang/String;
+        22: ifnull        124
+        25: aload_2
+        26: invokevirtual #190                // Method android/net/Uri.getScheme:()Ljava/lang/String;
+        29: ldc           #193                // String discord-
+        31: invokevirtual #136                // Method java/lang/String.startsWith:(Ljava/lang/String;)Z
+        34: ifeq          124
+        37: aload_2
+        38: invokevirtual #195                // Method android/net/Uri.getPath:()Ljava/lang/String;
+        41: ifnull        124
+        44: aload_2
+        45: invokevirtual #195                // Method android/net/Uri.getPath:()Ljava/lang/String;
+        48: ldc           #198                // String /authorize/callback
+        50: invokevirtual #200                // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+        53: ifeq          124
+        56: aload_2
+        57: ldc           #204                // String code
+        59: invokevirtual #206                // Method android/net/Uri.getQueryParameter:(Ljava/lang/String;)Ljava/lang/String;
+        62: astore_3
+        63: aload_2
+        64: ldc           #210                // String state
+        66: invokevirtual #206                // Method android/net/Uri.getQueryParameter:(Ljava/lang/String;)Ljava/lang/String;
+        69: astore        4
+        71: aload_2
+        72: ldc           #212                // String error
+        74: invokevirtual #206                // Method android/net/Uri.getQueryParameter:(Ljava/lang/String;)Ljava/lang/String;
+        77: astore        5
+        79: aload_0
+        80: aload         5
+        82: ifnull        90
+        85: aload         5
+        87: goto          92
+        90: ldc           #22                 // String
+        92: aload_3
+        93: ifnull        100
+        96: aload_3
+        97: goto          102
+       100: ldc           #22                 // String
+       102: aload         4
+       104: ifnull        112
+       107: aload         4
+       109: goto          114
+       112: ldc           #22                 // String
+       114: invokevirtual #169                // Method onAuthorizationComplete:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+       117: aload_0
+       118: iconst_1
+       119: putfield      #7                  // Field completed:Z
+       122: iconst_1
+       123: ireturn
+       124: iconst_0
+       125: ireturn
+
+  private boolean launch(android.net.Uri);
+    Code:
+         0: aload_0
+         1: aconst_null
+         2: invokestatic  #214                // Method androidx/browser/customtabs/CustomTabsClient.getPackageName:(Landroid/content/Context;Ljava/util/List;)Ljava/lang/String;
+         5: astore_2
+         6: aload_2
+         7: ifnonnull     12
+        10: iconst_0
+        11: ireturn
+        12: invokestatic  #220                // Method android/content/res/Resources.getSystem:()Landroid/content/res/Resources;
+        15: invokevirtual #226                // Method android/content/res/Resources.getDisplayMetrics:()Landroid/util/DisplayMetrics;
+        18: getfield      #230                // Field android/util/DisplayMetrics.heightPixels:I
+        21: istore_3
+        22: new           #235                // class androidx/browser/customtabs/CustomTabsIntent$Builder
+        25: dup
+        26: invokespecial #237                // Method androidx/browser/customtabs/CustomTabsIntent$Builder."<init>":()V
+        29: iconst_0
+        30: invokevirtual #238                // Method androidx/browser/customtabs/CustomTabsIntent$Builder.setBookmarksButtonEnabled:(Z)Landroidx/browser/customtabs/CustomTabsIntent$Builder;
+        33: iconst_0
+        34: invokevirtual #242                // Method androidx/browser/customtabs/CustomTabsIntent$Builder.setDownloadButtonEnabled:(Z)Landroidx/browser/customtabs/CustomTabsIntent$Builder;
+        37: iconst_2
+        38: invokevirtual #247                // Method androidx/browser/customtabs/CustomTabsIntent$Builder.setShareState:(I)Landroidx/browser/customtabs/CustomTabsIntent$Builder;
+        41: iconst_1
+        42: invokevirtual #251                // Method androidx/browser/customtabs/CustomTabsIntent$Builder.setSendToExternalDefaultHandlerEnabled:(Z)Landroidx/browser/customtabs/CustomTabsIntent$Builder;
+        45: iconst_0
+        46: invokevirtual #254                // Method androidx/browser/customtabs/CustomTabsIntent$Builder.setShowTitle:(Z)Landroidx/browser/customtabs/CustomTabsIntent$Builder;
+        49: iload_3
+        50: i2f
+        51: ldc_w         #257                // float 0.9f
+        54: fmul
+        55: f2i
+        56: iconst_2
+        57: invokevirtual #258                // Method androidx/browser/customtabs/CustomTabsIntent$Builder.setInitialActivityHeightPx:(II)Landroidx/browser/customtabs/CustomTabsIntent$Builder;
+        60: invokevirtual #262                // Method androidx/browser/customtabs/CustomTabsIntent$Builder.build:()Landroidx/browser/customtabs/CustomTabsIntent;
+        63: astore        4
+        65: aload         4
+        67: getfield      #266                // Field androidx/browser/customtabs/CustomTabsIntent.intent:Landroid/content/Intent;
+        70: aload_1
+        71: invokevirtual #41                 // Method android/content/Intent.setData:(Landroid/net/Uri;)Landroid/content/Intent;
+        74: pop
+        75: aload_0
+        76: aload         4
+        78: getfield      #266                // Field androidx/browser/customtabs/CustomTabsIntent.intent:Landroid/content/Intent;
+        81: iconst_0
+        82: invokevirtual #270                // Method startActivityForResult:(Landroid/content/Intent;I)V
+        85: iconst_1
+        86: ireturn
+
+  private void onAuthorizationComplete(java.lang.String, java.lang.String, java.lang.String);
+    Code:
+         0: aconst_null
+         1: putstatic     #16                 // Field currentCallback:Lcom/discord/socialsdk/AuthenticationClientCallback;
+         4: aload_0
+         5: getfield      #111                // Field nativeCallback:Lcom/discord/socialsdk/AuthenticationClientCallback;
+         8: ifnull        21
+        11: aload_0
+        12: getfield      #111                // Field nativeCallback:Lcom/discord/socialsdk/AuthenticationClientCallback;
+        15: aload_1
+        16: aload_2
+        17: aload_3
+        18: invokevirtual #24                 // Method com/discord/socialsdk/AuthenticationClientCallback.onAuthorizationComplete:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+        21: return
+
+  static {};
+    Code:
+         0: aconst_null
+         1: putstatic     #16                 // Field currentCallback:Lcom/discord/socialsdk/AuthenticationClientCallback;
+         4: return
+}
+Compiled from "DiscordRpcClient.java"
+class com.discord.socialsdk.DiscordRpcClient$1 extends com.discord.socialsdk.rpc.IDiscordRpcCallback$Stub {
+  final com.discord.socialsdk.DiscordRpcClient this$0;
+
+  com.discord.socialsdk.DiscordRpcClient$1(com.discord.socialsdk.DiscordRpcClient);
+    Code:
+         0: aload_0
+         1: aload_1
+         2: putfield      #1                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+         5: aload_0
+         6: invokespecial #7                  // Method com/discord/socialsdk/rpc/IDiscordRpcCallback$Stub."<init>":()V
+         9: return
+
+  public void onFrame(java.lang.String);
+    Code:
+         0: aload_0
+         1: getfield      #1                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+         4: aload_0
+         5: getfield      #1                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+         8: getfield      #13                 // Field com/discord/socialsdk/DiscordRpcClient.nativeContext:J
+        11: aload_1
+        12: invokevirtual #19                 // Method com/discord/socialsdk/DiscordRpcClient.nativeOnFrame:(JLjava/lang/String;)V
+        15: return
+
+  public void onClose(int, java.lang.String);
+    Code:
+         0: aload_0
+         1: getfield      #1                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+         4: aload_0
+         5: getfield      #1                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+         8: getfield      #13                 // Field com/discord/socialsdk/DiscordRpcClient.nativeContext:J
+        11: iload_1
+        12: aload_2
+        13: invokevirtual #23                 // Method com/discord/socialsdk/DiscordRpcClient.nativeOnClose:(JILjava/lang/String;)V
+        16: return
+}
+Compiled from "DiscordRpcClient.java"
+class com.discord.socialsdk.DiscordRpcClient$2 implements android.content.ServiceConnection {
+  final com.discord.socialsdk.DiscordRpcClient this$0;
+
+  com.discord.socialsdk.DiscordRpcClient$2(com.discord.socialsdk.DiscordRpcClient);
+    Code:
+         0: aload_0
+         1: aload_1
+         2: putfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+         5: aload_0
+         6: invokespecial #9                  // Method java/lang/Object."<init>":()V
+         9: return
+
+  public void onServiceConnected(android.content.ComponentName, android.os.IBinder);
+    Code:
+         0: aload_0
+         1: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+         4: aload_2
+         5: invokestatic  #15                 // Method com/discord/socialsdk/rpc/IDiscordRpcService$Stub.asInterface:(Landroid/os/IBinder;)Lcom/discord/socialsdk/rpc/IDiscordRpcService;
+         8: putfield      #21                 // Field com/discord/socialsdk/DiscordRpcClient.service:Lcom/discord/socialsdk/rpc/IDiscordRpcService;
+        11: aload_0
+        12: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        15: aload_0
+        16: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        19: getfield      #25                 // Field com/discord/socialsdk/DiscordRpcClient.nativeContext:J
+        22: invokevirtual #29                 // Method com/discord/socialsdk/DiscordRpcClient.nativeOnConnected:(J)V
+        25: aload_0
+        26: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        29: aload_0
+        30: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        33: getfield      #21                 // Field com/discord/socialsdk/DiscordRpcClient.service:Lcom/discord/socialsdk/rpc/IDiscordRpcService;
+        36: aload_0
+        37: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        40: getfield      #33                 // Field com/discord/socialsdk/DiscordRpcClient.pendingApplicationId:J
+        43: ldc           #36                 // String 1
+        45: aload_0
+        46: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        49: getfield      #38                 // Field com/discord/socialsdk/DiscordRpcClient.callback:Lcom/discord/socialsdk/rpc/IDiscordRpcCallback$Stub;
+        52: invokeinterface #42,  5           // InterfaceMethod com/discord/socialsdk/rpc/IDiscordRpcService.connect:(JLjava/lang/String;Lcom/discord/socialsdk/rpc/IDiscordRpcCallback;)Lcom/discord/socialsdk/rpc/IDiscordRpcConnection;
+        57: putfield      #48                 // Field com/discord/socialsdk/DiscordRpcClient.rpcConnection:Lcom/discord/socialsdk/rpc/IDiscordRpcConnection;
+        60: aload_0
+        61: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        64: getfield      #48                 // Field com/discord/socialsdk/DiscordRpcClient.rpcConnection:Lcom/discord/socialsdk/rpc/IDiscordRpcConnection;
+        67: ifnonnull     89
+        70: aload_0
+        71: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        74: aload_0
+        75: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        78: getfield      #25                 // Field com/discord/socialsdk/DiscordRpcClient.nativeContext:J
+        81: sipush        1006
+        84: ldc           #52                 // String handshake rejected
+        86: invokevirtual #54                 // Method com/discord/socialsdk/DiscordRpcClient.nativeOnClose:(JILjava/lang/String;)V
+        89: goto          121
+        92: astore_3
+        93: ldc           #60                 // String DiscordSocialSdk
+        95: ldc           #62                 // String Failed to handshake with Discord RPC service
+        97: aload_3
+        98: invokestatic  #64                 // Method android/util/Log.e:(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+       101: pop
+       102: aload_0
+       103: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+       106: aload_0
+       107: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+       110: getfield      #25                 // Field com/discord/socialsdk/DiscordRpcClient.nativeContext:J
+       113: sipush        1006
+       116: ldc           #70                 // String handshake failed
+       118: invokevirtual #54                 // Method com/discord/socialsdk/DiscordRpcClient.nativeOnClose:(JILjava/lang/String;)V
+       121: return
+      Exception table:
+         from    to  target type
+            25    89    92   Class android/os/RemoteException
+
+  public void onServiceDisconnected(android.content.ComponentName);
+    Code:
+         0: aload_0
+         1: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+         4: aconst_null
+         5: putfield      #21                 // Field com/discord/socialsdk/DiscordRpcClient.service:Lcom/discord/socialsdk/rpc/IDiscordRpcService;
+         8: aload_0
+         9: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        12: aconst_null
+        13: putfield      #48                 // Field com/discord/socialsdk/DiscordRpcClient.rpcConnection:Lcom/discord/socialsdk/rpc/IDiscordRpcConnection;
+        16: aload_0
+        17: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        20: aload_0
+        21: getfield      #3                  // Field this$0:Lcom/discord/socialsdk/DiscordRpcClient;
+        24: getfield      #25                 // Field com/discord/socialsdk/DiscordRpcClient.nativeContext:J
+        27: sipush        1006
+        30: ldc           #72                 // String service disconnected
+        32: invokevirtual #54                 // Method com/discord/socialsdk/DiscordRpcClient.nativeOnClose:(JILjava/lang/String;)V
+        35: return
+}
+=== 2. NATIVE SDK JNI HOOKS ===
+Discord_Call_SetStatusChangedCallback
+Discord_Client_SetStatusChangedCallback
+_ZN7discord6Client24SetStatusChangedCallbackENSt4__Cr8functionIFvNS0_6StatusENS0_5ErrorEiEEE
+Java_com_discord_socialsdk_DiscordRpcClient_nativeOnConnected
+Java_com_discord_socialsdk_DiscordRpcClient_nativeOnFrame
+Java_com_discord_socialsdk_DiscordRpcClient_nativeOnClose
+Java_com_discord_socialsdk_DiscordRpcClient_nativeFinalize
+Java_com_discord_socialsdk_DiscordSocialSdkInit_nativeSetContext
+com/discord/socialsdk/DiscordRpcClient
+com/discord/socialsdk/DiscordSocialSdkInit
+SetStatusChangedCallback
+com/discord/socialsdk/NativeCalls
+=== 3. RECENT GIT COMMITS ===
+934c249 Fix PlaylistCoverStore generic types and nullable browseId
+0aa73d2 Enable Discord RPC Ready queue, hide App ID, and add gallery covers for all user playlists
+1d79622 Remove Sing-Along, fix Discord native crash, and add gallery covers for user playlists
+346de04 Include workflow updates for Discord Social SDK build
+cb84c50 Add files via upload
+455aa1f Delete app/src/main/jniLibs/x86_64/libdiscord_partner_sdk.so
+c5509dd Add files via upload
+1a4a69d Delete app/src/main/jniLibs/armeabi-v7a/libdiscord_partner_sdk.so

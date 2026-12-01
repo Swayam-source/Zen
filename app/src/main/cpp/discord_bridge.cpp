@@ -40,8 +40,8 @@ std::shared_ptr<discordpp::Client> g_discord_client = nullptr;
 bool g_has_pending_activity = false;
 discordpp::Activity g_pending_activity{};
 
-void SendPendingActivityLocked() {
-    if (!g_discord_client || !g_is_ready || !g_has_pending_activity) return;
+void DispatchPendingActivityLocked() {
+    if (!g_discord_client || !g_has_pending_activity) return;
     g_discord_client->UpdateRichPresence(
         g_pending_activity,
         [](discordpp::ClientResult result) {
@@ -92,7 +92,7 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeInit(
                 std::lock_guard<std::mutex> cbLock(g_sdk_mutex);
                 if (status == discordpp::Client::Status::Ready) {
                     g_is_ready = true;
-                    SendPendingActivityLocked();
+                    DispatchPendingActivityLocked();
                 } else if (status == discordpp::Client::Status::Disconnected ||
                            status == discordpp::Client::Status::Disconnecting) {
                     g_is_ready = false;
@@ -209,9 +209,7 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeUpdateRichPresence(
 
     g_pending_activity = std::move(activity);
     g_has_pending_activity = true;
-    if (g_is_ready) {
-        SendPendingActivityLocked();
-    }
+    DispatchPendingActivityLocked();
     return JNI_TRUE;
 #else
     return JNI_TRUE;
@@ -225,7 +223,7 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeClearRichPresence(
     std::lock_guard<std::mutex> lock(g_sdk_mutex);
 #if HAS_DISCORD_SOCIAL_SDK
     g_has_pending_activity = false;
-    if (g_discord_client && g_initialized && g_is_ready) {
+    if (g_discord_client && g_initialized) {
         g_discord_client->ClearRichPresence();
     }
 #endif

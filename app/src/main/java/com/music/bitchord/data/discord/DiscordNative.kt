@@ -33,13 +33,27 @@ object DiscordNative {
 
     init {
         nativeLibAvailable = try {
+            Class.forName("com.discord.socialsdk.DiscordSocialSdkInit")
             Class.forName("com.discord.socialsdk.DiscordRpcClient")
             Class.forName("com.discord.native.engine.NativeEngine")
+            System.loadLibrary("discord_partner_sdk")
             System.loadLibrary("bitchord_discord")
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Discord Social SDK native/Java bridge unavailable", t)
             false
+        }
+    }
+
+    fun bindActivity(activity: android.app.Activity) {
+        if (!nativeLibAvailable) return
+        runCatching {
+            com.discord.socialsdk.DiscordSocialSdkInit.setEngineActivity(activity)
+        }.onFailure {
+            Log.e(TAG, "DiscordSocialSdkInit.setEngineActivity failed", it)
+        }
+        sdkScope.launch {
+            initialize()
         }
     }
 
