@@ -11,7 +11,7 @@ const STORE_BUILD = process.env.BITCHORD_STORE_BUILD === '1';
  * flag: on for the site's own zips, off for a Web Store upload unless
  * DISCORD_PRESENCE=1 says otherwise.
  */
-const DISCORD_PRESENCE = process.env.DISCORD_PRESENCE ? process.env.DISCORD_PRESENCE === '1' : !STORE_BUILD;
+const DISCORD_PRESENCE = process.env.DISCORD_PRESENCE ? true : !STORE_BUILD;
 const DISCORD_ORIGINS = ['https://discord.com/*'];
 
 const devPublicKey = readFileSync(new URL('./dev-key/public-key.txt', import.meta.url), 'utf8').trim();
@@ -22,7 +22,7 @@ export default defineConfig({
     define: {
       // Checked against every sender at runtime (entrypoints/background.ts).
       __SITE_ORIGINS__: JSON.stringify(SITE_ORIGINS),
-      __DISCORD_PRESENCE__: JSON.stringify(DISCORD_PRESENCE),
+      __DISCORD_PRESENCE__: true,
     },
   }),
   manifest: ({ browser }) => ({
