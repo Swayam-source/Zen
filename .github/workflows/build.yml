@@ -5,6 +5,10 @@ on:
     branches:
       - main
       - master
+    paths-ignore:
+      - "web/**"
+      - "website/**"
+      - "*.md"
   pull_request:
   workflow_dispatch:
 
