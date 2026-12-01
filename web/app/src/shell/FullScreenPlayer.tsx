@@ -292,14 +292,14 @@ export function FullScreenPlayer() {
           <div
             className={`relative w-(--art) rounded-[10px] transition-[scale] duration-450 ease-[cubic-bezier(0.34,1.3,0.64,1)] motion-reduce:transition-none${
               video ? ' aspect-video overflow-hidden bg-black' : ' aspect-square'
-            }${playing ? '' : ' scale-92'}${column ? ' max-md:hidden' : ''}${theater ? ' hidden' : ''}`}
+            }${playing ? '' : ' scale-100'}${column ? ' max-md:hidden' : ''}${theater ? ' hidden' : ''}`}
           >
             {nowPlaying.artworkUrl && (
               <>
                 <img
                   key={`glow-${nowPlaying.artworkUrl}`}
                   // The radiosity glow: a small copy, blurred and saturated, behind the artwork.
-                  className={`${artworkLayer} -z-1 translate-y-2 scale-96 blur-[20px] saturate-200 data-loaded:opacity-40`}
+                  className={`${artworkLayer} -z-1 translate-y-2 scale-100 blur-[20px] saturate-200 data-loaded:opacity-40`}
                   src={sizedArtwork(nowPlaying.artworkUrl, 60)}
                   alt=""
                   referrerPolicy="no-referrer"
