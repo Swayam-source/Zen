@@ -38,6 +38,7 @@
   let likedTracks = JSON.parse(localStorage.getItem("zen_liked_tracks") || "[]");
   let customPlaylists = JSON.parse(localStorage.getItem("zen_custom_playlists") || "[]");
   let ytmPlaylists = [];
+  let spotifyPlaylists = [];
   let pendingTrackToAdd = null;
 
   function persistLibrary() {
@@ -235,6 +236,7 @@
         state.extReady = true;
         setExtConnectedUI();
         syncYtmLibrary();
+        syncSpotifyLibrary();
         loadHomeFeed();
       }
     } else if (msg.id && state.pending.has(msg.id)) {
@@ -269,12 +271,94 @@
   }
   window.postMessage({ source: "zen-web", type: "ZEN_PING" }, "*");
 
+
+  function renderSidebarPlaylists() {
+    const box = $("sidebarPlaylists");
+    if (!box) return;
+    const combined = [
+      ...ytmPlaylists.map((p) => ({ title: p.title, browseId: p.browseId })),
+      ...spotifyPlaylists.map((p) => ({ title: p.title, spotifyId: p.spotifyId })),
+      ...customPlaylists.map((p, idx) => ({ title: p.name, customIdx: idx }))
+    ];
+    box.innerHTML = combined.slice(0, 12).map((item, i) => `<button class="sidebar-pl-item" data-spl="${i}" title="${item.title}">${item.title}</button>`).join("");
+    box.querySelectorAll("[data-spl]").forEach((btn) => {
+      btn.onclick = async () => {
+        const item = combined[Number(btn.dataset.spl)];
+        switchView("playlists", false);
+        $("playlistsSection").style.display = "none";
+        $("quickSection").style.display = "block";
+        $("quickTitle").textContent = item.title;
+        if (item.customIdx !== undefined) {
+          const tracks = customPlaylists[item.customIdx].tracks;
+          $("quickSub").textContent = `${tracks.length} tracks`;
+          renderQuickGrid(tracks);
+        } else if (item.browseId && state.extReady) {
+          $("quickSub").textContent = "Loading YouTube Music playlist…";
+          const { tracks } = await callExt("GET_PLAYLIST", { browseId: item.browseId });
+          $("quickSub").textContent = `${(tracks || []).length} tracks`;
+          renderQuickGrid(tracks || []);
+        } else if (item.spotifyId && state.extReady) {
+          $("quickSub").textContent = "Matching Spotify tracks on YouTube Music…";
+          const { tracks } = await callExt("GET_SPOTIFY_PLAYLIST", { spotifyId: item.spotifyId });
+          $("quickSub").textContent = `${(tracks || []).length} tracks`;
+          renderQuickGrid(tracks || []);
+        }
+      };
+    });
+  }
+
+  async function syncSpotifyLibrary() {
+    if (!state.extReady) return;
+    try {
+      const { signedIn, playlists } = await callExt("GET_SPOTIFY_LIBRARY");
+      spotifyPlaylists = playlists || [];
+      $("settingsSpotifyStatus").textContent = signedIn
+        ? `Connected (${spotifyPlaylists.length} playlists)`
+        : "Import Playlist Link";
+      renderSidebarPlaylists();
+      renderSidebarPlaylists();
+      if (state.view === "playlists") renderPlaylistsView();
+    } catch (_) {}
+  }
+
+  async function importSpotifyUrl() {
+    if (!state.extReady) return $("extModal").classList.add("open");
+    const url = prompt("Paste a Spotify playlist URL (e.g. https://open.spotify.com/playlist/...):");
+    if (!url) return;
+    const m = url.match(/playlist\/([a-zA-Z0-9]+)/);
+    const spotifyId = m ? m[1] : url.trim();
+    switchView("playlists", false);
+    $("playlistsSection").style.display = "none";
+    $("quickSection").style.display = "block";
+    $("quickTitle").textContent = "Importing Spotify Playlist…";
+    $("quickSub").textContent = "Matching songs on YouTube Music";
+    const { tracks } = await callExt("GET_SPOTIFY_PLAYLIST", { spotifyId });
+    if (tracks && tracks.length) {
+      customPlaylists.unshift({ name: `Spotify Import (${tracks.length})`, tracks });
+      persistLibrary();
+      renderSidebarPlaylists();
+      $("quickTitle").textContent = `Spotify Import (${tracks.length})`;
+      $("quickSub").textContent = `${tracks.length} tracks matched`;
+      renderQuickGrid(tracks);
+    } else {
+      $("quickTitle").textContent = "No playable tracks matched";
+    }
+  }
+
+  $("settingsSpotifyRow").onclick = () => {
+    if (!state.extReady) $("extModal").classList.add("open");
+    else if (spotifyPlaylists.length) switchView("playlists", true);
+    else importSpotifyUrl();
+  };
+  $("importSpotifyBtn").onclick = importSpotifyUrl;
+
   async function syncYtmLibrary() {
     if (!state.extReady) return;
     try {
       const { signedIn, playlists } = await callExt("GET_LIBRARY");
       ytmPlaylists = playlists || [];
       $("settingsYtmStatus").textContent = signedIn ? `Synced (${ytmPlaylists.length} playlists)` : "Signed out on music.youtube.com";
+      renderSidebarPlaylists();
       if (state.view === "playlists") renderPlaylistsView();
     } catch (_) {}
   }
@@ -392,7 +476,8 @@
           persistLibrary();
         }
         $("playlistModal").classList.remove("open");
-        if (state.view === "playlists") renderPlaylistsView();
+        renderSidebarPlaylists();
+      if (state.view === "playlists") renderPlaylistsView();
       };
     });
   }
@@ -529,6 +614,13 @@
         sub: `${pl.tracks.length} tracks`,
         artwork: pl.tracks[0]?.artwork || "./favicon.png"
       })),
+      ...spotifyPlaylists.map((pl) => ({
+        id: `sp-${pl.spotifyId}`,
+        spotifyId: pl.spotifyId,
+        title: pl.title,
+        sub: pl.subtitle || "Spotify",
+        artwork: pl.artwork || "./favicon.png"
+      })),
       ...ytmPlaylists.map((pl) => ({
         id: pl.browseId,
         browseId: pl.browseId,
@@ -562,6 +654,11 @@
           const tracks = customPlaylists[card.customIdx].tracks;
           $("quickSub").textContent = `${tracks.length} tracks`;
           renderQuickGrid(tracks);
+        } else if (card.spotifyId && state.extReady) {
+          $("quickSub").textContent = "Matching Spotify tracks on YouTube Music…";
+          const { tracks } = await callExt("GET_SPOTIFY_PLAYLIST", { spotifyId: card.spotifyId });
+          $("quickSub").textContent = `${(tracks || []).length} tracks`;
+          renderQuickGrid(tracks || []);
         } else if (card.browseId && state.extReady) {
           $("quickSub").textContent = "Loading playlist…";
           const { tracks } = await callExt("GET_PLAYLIST", { browseId: card.browseId });
@@ -674,6 +771,7 @@
     const isSettings = view === "settings";
     $("browseContainer").style.display = isSettings ? "none" : "block";
     $("settingsPage").style.display = isSettings ? "block" : "none";
+    document.querySelector(".top-header").classList.toggle("is-centered", isSettings);
 
     if (isSettings) {
       $("pageHeading").textContent = "Settings";
@@ -685,7 +783,11 @@
       if (triggerLoad) renderLikedView();
     } else if (view === "playlists") {
       $("pageHeading").textContent = "Playlists";
-      if (triggerLoad) renderPlaylistsView();
+      if (triggerLoad) {
+        if (state.extReady && !ytmPlaylists.length) syncYtmLibrary();
+        if (state.extReady && !spotifyPlaylists.length) syncSpotifyLibrary();
+        renderPlaylistsView();
+      }
     } else if (view === "explore") {
       $("pageHeading").textContent = "Explore";
       if (triggerLoad) loadHomeFeed();
@@ -715,7 +817,8 @@
     persistLibrary();
     renderPlaylistPicker();
     if (pendingTrackToAdd) $("playlistModal").classList.remove("open");
-    if (state.view === "playlists") renderPlaylistsView();
+    renderSidebarPlaylists();
+      if (state.view === "playlists") renderPlaylistsView();
   };
 
   $("importPlActionBtn").onclick = async () => {
@@ -765,6 +868,7 @@
   $("settingsYtmRow").onclick = () => {
     if (!state.extReady) $("extModal").classList.add("open");
     else syncYtmLibrary();
+        syncSpotifyLibrary();
   };
 
   $("settingQuality").onchange = (e) => { settings.quality = e.target.value; applySettings(); };

@@ -1,15 +1,18 @@
 {
   "manifest_version": 3,
   "name": "Zen Companion Bridge",
-  "version": "1.1.0",
-  "description": "Connects Zen Web Player directly to YouTube Music playlists, library, and high-bitrate streams.",
+  "version": "1.2.0",
+  "description": "Connects Zen Web Player to YouTube Music & Spotify playlists and high-bitrate streams.",
   "permissions": [
     "declarativeNetRequest",
     "cookies"
   ],
   "host_permissions": [
     "https://music.youtube.com/*",
-    "https://*.googlevideo.com/*"
+    "https://*.googlevideo.com/*",
+    "https://open.spotify.com/*",
+    "https://api.spotify.com/*",
+    "https://api-partner.spotify.com/*"
   ],
   "background": {
     "service_worker": "background.js"

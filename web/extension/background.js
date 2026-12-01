@@ -45,25 +45,26 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 async function buildSapisidAuth() {
   try {
-    const cookie =
-      (await chrome.cookies.get({ url: "https://music.youtube.com", name: "__Secure-3PAPISID" })) ||
-      (await chrome.cookies.get({ url: "https://music.youtube.com", name: "SAPISID" }));
-    if (!cookie?.value) return null;
-    const ts = Math.floor(Date.now() / 1000);
-    const data = new TextEncoder().encode(`${ts} ${cookie.value} https://music.youtube.com`);
-    const digest = await crypto.subtle.digest("SHA-1", data);
-    const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
-    return `SAPISIDHASH ${ts}_${hex}`;
-  } catch (_) {
-    return null;
-  }
+    for (const name of ["__Secure-3PAPISID", "SAPISID", "__Secure-1PAPISID"]) {
+      const cookie = await chrome.cookies.get({ url: "https://music.youtube.com", name });
+      if (cookie?.value) {
+        const ts = Math.floor(Date.now() / 1000);
+        const data = new TextEncoder().encode(`${ts} ${cookie.value} https://music.youtube.com`);
+        const digest = await crypto.subtle.digest("SHA-1", data);
+        const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+        return `SAPISIDHASH ${ts}_${hex}`;
+      }
+    }
+  } catch (_) {}
+  return null;
 }
 
 async function ytmPost(endpoint, body) {
   const auth = await buildSapisidAuth();
   const headers = {
     "Content-Type": "application/json",
-    "X-Origin": "https://music.youtube.com"
+    "X-Origin": "https://music.youtube.com",
+    "X-Goog-AuthUser": "0"
   };
   if (auth) headers["Authorization"] = auth;
   const res = await fetch(`https://music.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`, {
@@ -103,10 +104,21 @@ function extractPlaylists(node, out = []) {
     const r = node.musicTwoRowItemRenderer;
     const browseId = r.navigationEndpoint?.browseEndpoint?.browseId;
     const title = r.title?.runs?.[0]?.text;
-    const subtitle = r.subtitle?.runs?.map((x) => x.text).join("") || "Playlist";
+    const subtitle = r.subtitle?.runs?.map((x) => x.text).join("") || "YouTube Music";
     const thumbs = r.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
     const artwork = thumbs[thumbs.length - 1]?.url?.replace(/=w\d+-h\d+/, "=w544-h544") || "";
     if (browseId && title && (browseId.startsWith("VL") || browseId.startsWith("PL") || browseId === "FEmusic_liked_videos")) {
+      out.push({ browseId, title, subtitle, artwork });
+    }
+  }
+  if (node.musicResponsiveListItemRenderer) {
+    const r = node.musicResponsiveListItemRenderer;
+    const browseId = r.navigationEndpoint?.browseEndpoint?.browseId;
+    const title = r.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]?.text;
+    const subtitle = r.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.map((x) => x.text).join("") || "YouTube Music";
+    const thumbs = r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+    const artwork = thumbs[thumbs.length - 1]?.url?.replace(/=w\d+-h\d+/, "=w544-h544") || "";
+    if (browseId && title && (browseId.startsWith("VL") || browseId.startsWith("PL"))) {
       out.push({ browseId, title, subtitle, artwork });
     }
   }
@@ -117,6 +129,14 @@ function extractPlaylists(node, out = []) {
   return out;
 }
 
+async function getSpotifyToken() {
+  const res = await fetch("https://open.spotify.com/get_access_token?reason=transport&productType=web_player", {
+    credentials: "include"
+  });
+  if (!res.ok) throw new Error("Could not reach Spotify");
+  return res.json();
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     if (msg.type === "SEARCH_YTM") {
@@ -124,20 +144,64 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return { tracks: extractTracks(data).slice(0, 25) };
     }
     if (msg.type === "GET_LIBRARY") {
-      const { data, signedIn } = await ytmPost("browse", { browseId: "FEmusic_library_landing" });
+      const [likedPl, landing] = await Promise.all([
+        ytmPost("browse", { browseId: "FEmusic_liked_playlists" }).catch(() => ({ data: {}, signedIn: false })),
+        ytmPost("browse", { browseId: "FEmusic_library_landing" }).catch(() => ({ data: {}, signedIn: false }))
+      ]);
       const seen = new Set();
-      const playlists = extractPlaylists(data).filter((p) => {
+      const playlists = [...extractPlaylists(likedPl.data), ...extractPlaylists(landing.data)].filter((p) => {
         if (seen.has(p.browseId)) return false;
         seen.add(p.browseId);
         return true;
       });
-      return { signedIn, playlists };
+      return { signedIn: likedPl.signedIn || landing.signedIn, playlists };
     }
     if (msg.type === "GET_PLAYLIST") {
       let browseId = msg.payload.browseId || "";
       if (browseId.startsWith("PL") || browseId.startsWith("OLAK")) browseId = "VL" + browseId;
       const { data } = await ytmPost("browse", { browseId });
       return { tracks: extractTracks(data) };
+    }
+    if (msg.type === "GET_SPOTIFY_LIBRARY") {
+      const tok = await getSpotifyToken();
+      if (tok.isAnonymous || !tok.accessToken) return { signedIn: false, playlists: [] };
+      const res = await fetch("https://api.spotify.com/v1/me/playlists?limit=30", {
+        headers: { Authorization: `Bearer ${tok.accessToken}` }
+      });
+      if (!res.ok) return { signedIn: false, playlists: [] };
+      const json = await res.json();
+      const playlists = (json.items || []).filter(Boolean).map((p) => ({
+        spotifyId: p.id,
+        title: p.name,
+        subtitle: `${p.tracks?.total || 0} songs · Spotify`,
+        artwork: p.images?.[0]?.url || ""
+      }));
+      return { signedIn: true, playlists };
+    }
+    if (msg.type === "GET_SPOTIFY_PLAYLIST") {
+      const tok = await getSpotifyToken();
+      const res = await fetch(`https://api.spotify.com/v1/playlists/${msg.payload.spotifyId}/tracks?limit=35`, {
+        headers: { Authorization: `Bearer ${tok.accessToken}` }
+      });
+      if (!res.ok) throw new Error(`Spotify HTTP ${res.status}`);
+      const json = await res.json();
+      const rawItems = (json.items || []).map((i) => i.track).filter((t) => t && t.name);
+      const resolved = [];
+      for (const item of rawItems) {
+        const artist = (item.artists || []).map((a) => a.name).join(", ");
+        const { data } = await ytmPost("search", {
+          query: `${item.name} ${artist}`,
+          params: "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"
+        });
+        const match = extractTracks(data)[0];
+        if (match) {
+          resolved.push({
+            ...match,
+            artwork: item.album?.images?.[0]?.url || match.artwork
+          });
+        }
+      }
+      return { tracks: resolved };
     }
     if (msg.type === "RESOLVE_STREAM") {
       const { data } = await ytmPost("player", { videoId: msg.payload.videoId });
