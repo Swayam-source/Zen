@@ -17,9 +17,9 @@ function devExtensionId(): string {
 // The party server's address stays out of the repo: .env.local here, a
 // Cloudflare Pages variable in production. Without it Listen Together can't
 // make a party, so a production build stops instead of shipping that.
-function requirePartyServer(env?: Record<string, string>) {
-  return env?.VITE_PARTY_SERVER_URL || process.env.VITE_PARTY_SERVER_URL || "https://party.bitchord.app";
+function requirePartyServer(mode: string): void {
   const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'VITE_');
+  env.VITE_PARTY_SERVER_URL ||= "https://party.bitchord.app";
   if (!env.VITE_PARTY_SERVER_URL?.trim()) {
     throw new Error('VITE_PARTY_SERVER_URL is not set (app/.env.local, or the Cloudflare Pages environment).');
   }
