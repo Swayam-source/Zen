@@ -28,7 +28,7 @@ function nowPlaying(): DiscordNowPlaying | null {
     videoId: np.videoId,
     title: np.title,
     artist: np.artist,
-    album: queue[index]?.track.album?.name ?? null,
+    album: queue[index]?.track.album?.name ?? (np as { album?: { name?: string }; albumName?: string }).album?.name ?? (np as { albumName?: string }).albumName ?? null,
     artworkUrl: np.artworkUrl ? sizedArtwork(np.artworkUrl, ART_PX) : null,
     positionMs: Math.round((audio?.currentTime ?? 0) * 1000),
     durationMs: Math.round(durationSec * 1000),

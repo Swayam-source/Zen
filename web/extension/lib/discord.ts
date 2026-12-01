@@ -425,7 +425,7 @@ export async function buildPresence(token: string, track: DiscordNowPlaying, opt
           start: Math.round(now - track.positionMs / rate),
           end: Math.round(now + Math.max(0, track.durationMs - track.positionMs) / rate),
         },
-        assets: { large_image: largeImage, small_image: null, large_text: null, small_text: null },
+        assets: { large_image: largeImage, small_image: null, large_text: track.album?.trim() ? track.album.trim().slice(0, 128) : null, small_text: null },
         ...(buttons.length && {
           buttons: buttons.map(([label]) => label),
           metadata: { button_urls: buttons.map(([, url]) => url) },
