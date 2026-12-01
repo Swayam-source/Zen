@@ -94,7 +94,7 @@
         </div>
       </div>
 
-      <!-- Music Browse / Playlists Container -->
+      <!-- Browse & Playlists Container -->
       <div id="browseContainer">
         <section class="setup-banner" id="setupBanner">
           <div>
@@ -111,7 +111,6 @@
           <div class="hero-grid" id="heroGrid"></div>
         </section>
 
-        <!-- Playlists Grid Section (Shown when Playlists view is open) -->
         <section id="playlistsSection" style="display:none;">
           <div class="section-header">
             <div style="display:flex;align-items:center;gap:10px;">
@@ -147,7 +146,7 @@
         </section>
       </div>
 
-      <!-- Full-Page Grouped Settings View (Matches Screenshots) -->
+      <!-- Full-Page Grouped Settings View -->
       <div id="settingsPage" class="settings-page" style="display:none;">
         <div class="settings-group-header">Account &amp; Integrations</div>
         <div class="settings-group-card">
@@ -253,7 +252,6 @@
             </div>
           </div>
         </div>
-        <div class="settings-caption">Run the lightweight Node bridge script on Windows (<code>node zen-discord-rpc.mjs</code>) while Discord Desktop is open to display live track status.</div>
 
         <div class="settings-group-header">Playback</div>
         <div class="settings-group-card">
@@ -356,19 +354,31 @@
       </div>
 
       <div class="mini-center">
-        <button class="ctrl-btn" id="miniPrevBtn" aria-label="Previous">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5" stroke="currentColor" stroke-width="2"/></svg>
+        <button class="ctrl-btn" id="miniShuffleBtn" title="Shuffle" aria-label="Shuffle">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
         </button>
-        <button class="ctrl-play-pill" id="miniPlayBtn" aria-label="Play or Pause">
-          <svg id="miniPlayIcon" width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+        <button class="ctrl-btn" id="miniPrevBtn" title="Previous" aria-label="Previous">
+          <svg class="zen-skip-svg" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M11 6.2v11.6c0 .8-.9 1.3-1.6.8l-7.6-5.8c-.5-.4-.5-1.2 0-1.6l7.6-5.8c.7-.5 1.6 0 1.6.8zm10 0v11.6c0 .8-.9 1.3-1.6.8l-7.6-5.8c-.5-.4-.5-1.2 0-1.6l7.6-5.8c.7-.5 1.6 0 1.6.8z"/></svg>
         </button>
-        <button class="ctrl-btn" id="miniNextBtn" aria-label="Next">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="2"/></svg>
+        <button class="ctrl-btn" id="miniPlayBtn" title="Play or Pause" aria-label="Play or Pause">
+          <svg id="miniPlayIcon" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5.2v13.6c0 .9 1 1.4 1.8.9l10.6-6.8c.7-.4.7-1.4 0-1.8L8.8 4.3C8 3.8 7 4.3 7 5.2z"/></svg>
+        </button>
+        <button class="ctrl-btn" id="miniNextBtn" title="Next" aria-label="Next">
+          <svg class="zen-skip-svg" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 6.2v11.6c0 .8.9 1.3 1.6.8l7.6-5.8c.5-.4.5-1.2 0-1.6L4.6 5.4C3.9 4.9 3 5.4 3 6.2zm10 0v11.6c0 .8.9 1.3 1.6.8l7.6-5.8c.5-.4.5-1.2 0-1.6l-7.6-5.8c-.7-.5-1.6 0-1.6.8z"/></svg>
+        </button>
+        <button class="ctrl-btn" id="miniRepeatBtn" title="Repeat" aria-label="Repeat">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
         </button>
       </div>
 
       <div class="mini-right">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-secondary);"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+        <button class="ctrl-btn" id="miniLyricsBtn" title="Lyrics" aria-label="Lyrics">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>
+        </button>
+        <button class="ctrl-btn" id="miniQueueBtn" title="Up Next Queue" aria-label="Queue">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.5" cy="6" r="1" fill="currentColor"/><circle cx="3.5" cy="12" r="1" fill="currentColor"/><circle cx="3.5" cy="18" r="1" fill="currentColor"/></svg>
+        </button>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-secondary);margin-left:2px;"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
         <input class="vol-slider" id="volSlider" type="range" min="0" max="1" step="0.02" value="1" />
       </div>
 
@@ -384,8 +394,10 @@
     </div>
   </div>
 
-  <!-- Full-Screen Liquid Glass Now Playing Sheet -->
+  <!-- Full-Screen Zen App Now Playing Sheet -->
   <section class="player-sheet" id="playerSheet" aria-label="Now Playing">
+    <div class="sheet-mesh"></div>
+
     <div class="sheet-top">
       <div style="width:36px;"></div>
       <div class="sheet-grabber" id="closeSheetBtn" title="Close Player"></div>
@@ -394,40 +406,88 @@
       </button>
     </div>
 
-    <div class="sheet-body">
-      <div class="hero-art-stage">
+    <div class="sheet-stage" id="sheetStage">
+      <!-- Centered Hero Artwork + App Transport Controls -->
+      <div class="hero-center-col">
         <img class="sheet-artwork" id="sheetArt" src="./favicon.png" alt="" />
+
         <div class="sheet-controls-box">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-            <div style="min-width:0;">
+          <div class="sheet-meta-bar">
+            <div style="min-width:0;flex:1;">
               <div class="sheet-title" id="sheetTitle">Not Playing</div>
               <div class="sheet-artist" id="sheetArtist">Zen</div>
-              <div class="nerd-stats-line hidden" id="nerdStatsLine">opus · 160 kbps · 48.0 kHz</div>
             </div>
-            <button class="ctrl-btn" id="sheetAddPlBtn" title="Add to Playlist">+</button>
+            <div class="sheet-meta-actions">
+              <button class="round-pill-icon" id="sheetLikeBtn" title="Like Song" aria-label="Like Song">♡</button>
+              <button class="round-pill-icon" id="sheetAddPlBtn" title="Add to Playlist" aria-label="Add to Playlist">+</button>
+            </div>
           </div>
 
           <input class="scrubber-range" id="scrubber" type="range" min="0" max="1000" value="0" />
-          <div class="time-labels"><span id="curTime">0:00</span><span id="durTime">0:00</span></div>
+          <div class="time-labels">
+            <span id="curTime">0:00</span>
+            <span class="nerd-stats-pill hidden" id="nerdStatsLine">opus · 160 kbps · 48.0 kHz</span>
+            <span id="durTime">0:00</span>
+          </div>
 
+          <!-- 5-Button App Transport Bar (Shuffle · Prev · Play/Pause · Next · Repeat) -->
           <div class="transport-row">
-            <button class="ctrl-btn" id="sheetPrevBtn" aria-label="Previous">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5" stroke="currentColor" stroke-width="2.2"/></svg>
+            <button class="app-transport-btn secondary" id="shuffleBtn" title="Shuffle" aria-label="Shuffle">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
             </button>
-            <button class="transport-main-btn" id="sheetPlayBtn" aria-label="Play or Pause">
-              <svg id="sheetPlayIcon" width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+
+            <button class="app-transport-btn" id="sheetPrevBtn" title="Previous" aria-label="Previous">
+              <svg class="zen-skip-svg" width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M11 6.2v11.6c0 .8-.9 1.3-1.6.8l-7.6-5.8c-.5-.4-.5-1.2 0-1.6l7.6-5.8c.7-.5 1.6 0 1.6.8zm10 0v11.6c0 .8-.9 1.3-1.6.8l-7.6-5.8c-.5-.4-.5-1.2 0-1.6l7.6-5.8c.7-.5 1.6 0 1.6.8z"/></svg>
             </button>
-            <button class="ctrl-btn" id="sheetNextBtn" aria-label="Next">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="2.2"/></svg>
+
+            <button class="app-play-btn" id="sheetPlayBtn" title="Play or Pause" aria-label="Play or Pause">
+              <svg id="sheetPlayIcon" width="42" height="42" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5.2v13.6c0 .9 1 1.4 1.8.9l10.6-6.8c.7-.4.7-1.4 0-1.8L8.8 4.3C8 3.8 7 4.3 7 5.2z"/></svg>
+            </button>
+
+            <button class="app-transport-btn" id="sheetNextBtn" title="Next" aria-label="Next">
+              <svg class="zen-skip-svg" width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M3 6.2v11.6c0 .8.9 1.3 1.6.8l7.6-5.8c.5-.4.5-1.2 0-1.6L4.6 5.4C3.9 4.9 3 5.4 3 6.2zm10 0v11.6c0 .8.9 1.3 1.6.8l7.6-5.8c.5-.4.5-1.2 0-1.6l-7.6-5.8c-.7-.5-1.6 0-1.6.8z"/></svg>
+            </button>
+
+            <button class="app-transport-btn secondary" id="repeatBtn" title="Repeat" aria-label="Repeat">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+            </button>
+          </div>
+
+          <!-- Integrated Volume Slider (Zen App Style) -->
+          <div class="sheet-vol-row">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/></svg>
+            <input id="sheetVolSlider" type="range" min="0" max="1" step="0.02" value="1" />
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+          </div>
+
+          <!-- Separate Lyrics, Equalizer, and Queue Buttons (Just Like the App) -->
+          <div class="sheet-bottom-actions">
+            <button class="sheet-mode-btn" id="toggleLyricsBtn" title="Synced Lyrics" aria-label="Synced Lyrics">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>
+            </button>
+
+            <button class="sheet-mode-btn" id="sheetEqBtn" title="Equalizer & Audio" aria-label="Equalizer">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/></svg>
+            </button>
+
+            <button class="sheet-mode-btn" id="toggleQueueBtn" title="Up Next Queue" aria-label="Up Next Queue">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.5" cy="6" r="1" fill="currentColor"/><circle cx="3.5" cy="12" r="1" fill="currentColor"/><circle cx="3.5" cy="18" r="1" fill="currentColor"/></svg>
             </button>
           </div>
         </div>
       </div>
 
-      <div class="sheet-right-panel">
-        <div class="queue-header">Up Next</div>
-        <div class="queue-scroller" id="queueBox"></div>
-      </div>
+      <!-- Collapsible Right Glass Drawer (Hidden by default so Cover Art stays Centered) -->
+      <aside class="sheet-side-drawer hidden" id="sideDrawer">
+        <div class="drawer-header">
+          <span id="drawerTitle">Up Next</span>
+          <button class="ctrl-btn" id="closeDrawerBtn" style="width:28px;height:28px;" aria-label="Close Drawer">✕</button>
+        </div>
+        <div class="lyrics-scroller" id="lyricsBox" style="display:none;">
+          <div class="lyric-line active">Play any track to load synced lyrics</div>
+        </div>
+        <div class="queue-scroller" id="queueBox" style="display:none;"></div>
+      </aside>
     </div>
   </section>
 

@@ -2,8 +2,9 @@
   const $ = (id) => document.getElementById(id);
   const audio = $("audioEl");
 
-  const PLAY_SVG = '<polygon points="6 3 20 12 6 21 6 3"/>';
-  const PAUSE_SVG = '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
+  // Zen Android App Play / Pause Rounded Glyphs
+  const PLAY_PATH = '<path d="M7 5.2v13.6c0 .9 1 1.4 1.8.9l10.6-6.8c.7-.4.7-1.4 0-1.8L8.8 4.3C8 3.8 7 4.3 7 5.2z"/>';
+  const PAUSE_PATH = '<rect x="6" y="4.5" width="4.2" height="15" rx="2"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="2"/>';
 
   const DISCOVERY_POOL = [
     "Cigarettes After Sex",
@@ -68,6 +69,10 @@
     view: "home",
     queue: [],
     index: -1,
+    shuffleOn: false,
+    repeatMode: 0, // 0: off, 1: all, 2: one
+    drawerMode: null, // null | "lyrics" | "queue"
+    lyrics: [],
     pending: new Map()
   };
 
@@ -78,6 +83,102 @@
       [a[i], a[j]] = [a[j], a[i]];
     }
     return a;
+  }
+
+  // Toggle Lyrics / Queue Drawer (keeps Cover Art centered when neither is open)
+  function setDrawerMode(mode) {
+    state.drawerMode = state.drawerMode === mode ? null : mode;
+    const open = state.drawerMode !== null;
+    $("sideDrawer").classList.toggle("hidden", !open);
+    $("toggleLyricsBtn").classList.toggle("active", state.drawerMode === "lyrics");
+    $("toggleQueueBtn").classList.toggle("active", state.drawerMode === "queue");
+    $("miniLyricsBtn").classList.toggle("is-on", state.drawerMode === "lyrics");
+    $("miniQueueBtn").classList.toggle("is-on", state.drawerMode === "queue");
+
+    if (state.drawerMode === "lyrics") {
+      $("drawerTitle").textContent = "Lyrics";
+      $("lyricsBox").style.display = "flex";
+      $("queueBox").style.display = "none";
+    } else if (state.drawerMode === "queue") {
+      $("drawerTitle").textContent = `Up Next · ${state.queue.length}`;
+      $("lyricsBox").style.display = "none";
+      $("queueBox").style.display = "flex";
+    }
+  }
+
+  $("toggleLyricsBtn").onclick = () => setDrawerMode("lyrics");
+  $("toggleQueueBtn").onclick = () => setDrawerMode("queue");
+  $("closeDrawerBtn").onclick = () => setDrawerMode(null);
+
+  $("miniLyricsBtn").onclick = (e) => {
+    e.stopPropagation();
+    $("playerSheet").classList.add("open");
+    if (state.drawerMode !== "lyrics") setDrawerMode("lyrics");
+  };
+  $("miniQueueBtn").onclick = (e) => {
+    e.stopPropagation();
+    $("playerSheet").classList.add("open");
+    if (state.drawerMode !== "queue") setDrawerMode("queue");
+  };
+
+  // Shuffle & Repeat Controls
+  function syncTransportToggles() {
+    $("shuffleBtn").classList.toggle("is-on", state.shuffleOn);
+    $("miniShuffleBtn").classList.toggle("is-on", state.shuffleOn);
+
+    const repOn = state.repeatMode > 0;
+    $("repeatBtn").classList.toggle("is-on", repOn);
+    $("miniRepeatBtn").classList.toggle("is-on", repOn);
+
+    [$("repeatBtn"), $("miniRepeatBtn")].forEach((btn) => {
+      const oldBadge = btn.querySelector(".repeat-one-badge");
+      if (oldBadge) oldBadge.remove();
+      if (state.repeatMode === 2) {
+        const b = document.createElement("span");
+        b.className = "repeat-one-badge";
+        b.textContent = "1";
+        btn.appendChild(b);
+      }
+    });
+  }
+
+  $("shuffleBtn").onclick = $("miniShuffleBtn").onclick = (e) => {
+    e.stopPropagation();
+    state.shuffleOn = !state.shuffleOn;
+    syncTransportToggles();
+  };
+
+  $("repeatBtn").onclick = $("miniRepeatBtn").onclick = (e) => {
+    e.stopPropagation();
+    state.repeatMode = (state.repeatMode + 1) % 3;
+    syncTransportToggles();
+  };
+
+  // Synced Lyrics Fetcher (LRCLIB)
+  async function loadLyrics(track) {
+    state.lyrics = [];
+    $("lyricsBox").innerHTML = `<div class="lyric-line active">Searching synced lyrics…</div>`;
+    try {
+      const cleanTitle = track.title.replace(/\(.*?\)|\[.*?\]/g, "").trim();
+      const q = new URLSearchParams({ track_name: cleanTitle, artist_name: track.artist });
+      const res = await fetch(`https://lrclib.net/api/get?${q}`);
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      const raw = data.syncedLyrics || "";
+      state.lyrics = raw.split("\n").map((line) => {
+        const m = line.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/);
+        return m ? { time: Number(m[1]) * 60 + Number(m[2]), text: m[3] || "•••" } : null;
+      }).filter(Boolean);
+      if (!state.lyrics.length) throw new Error();
+      $("lyricsBox").innerHTML = state.lyrics
+        .map((l, i) => `<div class="lyric-line" data-idx="${i}">${l.text}</div>`)
+        .join("");
+      $("lyricsBox").querySelectorAll(".lyric-line").forEach((el) => {
+        el.onclick = () => { audio.currentTime = state.lyrics[Number(el.dataset.idx)].time; };
+      });
+    } catch (_) {
+      $("lyricsBox").innerHTML = `<div class="lyric-line active">${track.title}</div><div class="lyric-line near-1">${track.artist}</div>`;
+    }
   }
 
   // Discord RPC Localhost WebSocket Bridge
@@ -99,9 +200,7 @@
       playing: !audio.paused && Boolean(track),
       title: track?.title || "Idle",
       artist: track?.artist || "Zen Web Player",
-      artwork: track?.artwork || "",
-      positionMs: Math.round((audio.currentTime || 0) * 1000),
-      durationMs: Math.round((audio.duration || 0) * 1000)
+      artwork: track?.artwork || ""
     });
     if (rpcSocket && rpcSocket.readyState === WebSocket.OPEN) {
       rpcSocket.send(payload);
@@ -249,17 +348,21 @@
   }
 
   function toggleLike(track) {
+    if (!track) return;
     if (isLiked(track)) {
       likedTracks = likedTracks.filter((t) => !((t.videoId && t.videoId === track.videoId) || (t.title === track.title && t.artist === track.artist)));
     } else {
       likedTracks.unshift(track);
     }
     persistLibrary();
+    const cur = state.queue[state.index];
+    if (cur) $("sheetLikeBtn").textContent = isLiked(cur) ? "♥" : "♡";
     if (state.view === "liked") renderLikedView();
     else renderQuickGrid(state.queue);
   }
 
   function openAddToPlaylist(track) {
+    if (!track) return;
     pendingTrackToAdd = track;
     $("plModalTitle").textContent = `Add "${track.title}"`;
     renderPlaylistPicker();
@@ -372,6 +475,9 @@
   }
 
   function renderQueuePanel() {
+    if (state.drawerMode === "queue") {
+      $("drawerTitle").textContent = `Up Next · ${state.queue.length}`;
+    }
     $("queueBox").innerHTML = state.queue.map((t, i) => `
       <div class="song-row ${i === state.index ? "playing" : ""}" data-qpi="${i}">
         <div class="art-wrap" style="width:40px;height:40px;"><img src="${t.artwork}" alt="" /></div>
@@ -478,9 +584,12 @@
     $("miniCover").src = $("sheetArt").src = track.artwork || "./favicon.png";
     $("miniTitle").textContent = $("sheetTitle").textContent = track.title;
     $("miniArtist").textContent = $("sheetArtist").textContent = track.artist;
+    $("sheetLikeBtn").textContent = isLiked(track) ? "♥" : "♡";
+    $("sheetLikeBtn").onclick = () => toggleLike(track);
     $("sheetAddPlBtn").onclick = () => openAddToPlaylist(track);
     updateMeshFromArt(track.artwork);
     renderQuickGrid(state.queue);
+    loadLyrics(track);
 
     ensureEq();
     if (audioCtx.state === "suspended") await audioCtx.resume();
@@ -497,6 +606,16 @@
     audio.volume = Number($("volSlider").value);
     await audio.play();
     broadcastDiscordRpc();
+  }
+
+  function nextIndex() {
+    if (!state.queue.length) return -1;
+    if (state.shuffleOn && state.queue.length > 1) {
+      let r = state.index;
+      while (r === state.index) r = Math.floor(Math.random() * state.queue.length);
+      return r;
+    }
+    return (state.index + 1) % state.queue.length;
   }
 
   async function loadHomeFeed() {
@@ -580,7 +699,6 @@
     btn.onclick = () => switchView(btn.dataset.view, true);
   });
 
-  // Playlist creation & YTM URL import
   function promptCreatePlaylist() {
     pendingTrackToAdd = null;
     $("plModalTitle").textContent = "New Playlist";
@@ -626,13 +744,21 @@
 
   const togglePlay = () => (audio.paused ? audio.play() : audio.pause());
   $("miniPlayBtn").onclick = $("sheetPlayBtn").onclick = (e) => { e.stopPropagation(); togglePlay(); };
-  $("miniNextBtn").onclick = $("sheetNextBtn").onclick = (e) => { e.stopPropagation(); if (state.queue.length) playAt((state.index + 1) % state.queue.length); };
-  $("miniPrevBtn").onclick = $("sheetPrevBtn").onclick = (e) => { e.stopPropagation(); if (state.queue.length) playAt((state.index - 1 + state.queue.length) % state.queue.length); };
+  $("miniNextBtn").onclick = $("sheetNextBtn").onclick = (e) => {
+    e.stopPropagation();
+    const idx = nextIndex();
+    if (idx >= 0) playAt(idx);
+  };
+  $("miniPrevBtn").onclick = $("sheetPrevBtn").onclick = (e) => {
+    e.stopPropagation();
+    if (audio.currentTime > 3) { audio.currentTime = 0; return; }
+    if (state.queue.length) playAt((state.index - 1 + state.queue.length) % state.queue.length);
+  };
 
   $("miniBar").onclick = () => $("playerSheet").classList.add("open");
   $("closeSheetBtn").onclick = $("sheetCloseIcon").onclick = () => $("playerSheet").classList.remove("open");
 
-  $("openEqBtn").onclick = () => $("eqModal").classList.add("open");
+  $("openEqBtn").onclick = $("sheetEqBtn").onclick = () => $("eqModal").classList.add("open");
   $("closeEqBtn").onclick = () => $("eqModal").classList.remove("open");
   $("openExtModalBtn").onclick = $("topExtChip").onclick = $("bannerSetupBtn").onclick = $("settingsExtRow").onclick = () => $("extModal").classList.add("open");
   $("closeExtBtn").onclick = $("doneExtBtn").onclick = () => $("extModal").classList.remove("open");
@@ -641,7 +767,6 @@
     else syncYtmLibrary();
   };
 
-  // Settings bindings
   $("settingQuality").onchange = (e) => { settings.quality = e.target.value; applySettings(); };
   $("settingAutoplay").onchange = (e) => { settings.autoplay = e.target.checked; applySettings(); };
   $("settingCrossfade").onchange = (e) => { settings.crossfade = Number(e.target.value); applySettings(); };
@@ -653,7 +778,14 @@
   $("settingRpcType").onchange = (e) => { settings.rpcType = e.target.value; applySettings(); };
   $("settingRpcAppId").onchange = (e) => { settings.rpcAppId = e.target.value.trim() || "1575110541645455441"; applySettings(); };
 
-  $("volSlider").oninput = (e) => { audio.volume = Number(e.target.value); };
+  const syncVolume = (val) => {
+    audio.volume = Number(val);
+    $("volSlider").value = String(val);
+    $("sheetVolSlider").value = String(val);
+  };
+  $("volSlider").oninput = (e) => syncVolume(e.target.value);
+  $("sheetVolSlider").oninput = (e) => syncVolume(e.target.value);
+
   $("speedSlider").oninput = (e) => {
     audio.playbackRate = Number(e.target.value);
     $("speedReadout").textContent = `${audio.playbackRate.toFixed(2)}×`;
@@ -661,17 +793,25 @@
 
   const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   audio.addEventListener("play", () => {
-    $("miniPlayIcon").innerHTML = $("sheetPlayIcon").innerHTML = PAUSE_SVG;
+    $("miniPlayIcon").innerHTML = $("sheetPlayIcon").innerHTML = PAUSE_PATH;
     $("playerSheet").classList.add("is-playing");
     broadcastDiscordRpc();
   });
   audio.addEventListener("pause", () => {
-    $("miniPlayIcon").innerHTML = $("sheetPlayIcon").innerHTML = PLAY_SVG;
+    $("miniPlayIcon").innerHTML = $("sheetPlayIcon").innerHTML = PLAY_PATH;
     $("playerSheet").classList.remove("is-playing");
     broadcastDiscordRpc();
   });
   audio.addEventListener("ended", () => {
-    if (settings.autoplay) $("sheetNextBtn").click();
+    if (state.repeatMode === 2) {
+      audio.currentTime = 0;
+      audio.play();
+      return;
+    }
+    if (state.repeatMode === 1 || settings.autoplay) {
+      const idx = nextIndex();
+      if (idx >= 0) playAt(idx);
+    }
   });
   audio.addEventListener("timeupdate", () => {
     if (!audio.duration) return;
@@ -685,6 +825,20 @@
       const remaining = audio.duration - audio.currentTime;
       const baseVol = Number($("volSlider").value);
       audio.volume = remaining < settings.crossfade ? Math.max(0.05, baseVol * (remaining / settings.crossfade)) : baseVol;
+    }
+
+    if (state.lyrics.length && state.drawerMode === "lyrics") {
+      let activeIdx = 0;
+      for (let i = 0; i < state.lyrics.length; i++) {
+        if (audio.currentTime >= state.lyrics[i].time) activeIdx = i;
+      }
+      $("lyricsBox").querySelectorAll(".lyric-line").forEach((el, idx) => {
+        const diff = Math.abs(idx - activeIdx);
+        el.classList.toggle("active", diff === 0);
+        el.classList.toggle("near-1", diff === 1);
+        el.classList.toggle("near-2", diff === 2);
+        if (diff === 0) el.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
     }
   });
   $("scrubber").oninput = (e) => {
