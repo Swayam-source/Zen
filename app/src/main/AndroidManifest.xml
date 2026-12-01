@@ -295,6 +295,15 @@
                     android:pathPrefix="/callback" />
             </intent-filter>
         </activity>
+        <activity android:name="com.discord.socialsdk.AuthenticationActivity" android:exported="true" android:launchMode="singleTask" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="discord-1553114990909591732" android:path="/authorize/callback" />
+            </intent-filter>
+        </activity>
+        <service android:name="com.discord.socialsdk.ForegroundService" android:exported="false" />
 
         <!--
           The launcher entries live on aliases, not on MainActivity, so the user can

@@ -1,153 +1,122 @@
 package com.music.bitchord.data.discord
 
+import android.app.Activity
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
-import com.music.bitchord.BuildConfig
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.concurrent.Executors
+import com.music.bitchord.data.settings.AppSettings
+import kotlinx.coroutines.*
 
 object DiscordNative {
-    private const val TAG = "DiscordNative"
+    const val APPLICATION_ID = 1553114990909591732L
+    data class UserProfile(val username: String, val avatarUrl: String)
+    data class Presence(val name: String, val details: String, val state: String, val largeImage: String, val largeText: String, val type: String, val posMs: Long, val durMs: Long, val url: String, val atMs: Long = SystemClock.elapsedRealtime())
 
-    private val sdkDispatcher = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "DiscordSocialSdkThread").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
-
-    private val sdkScope = CoroutineScope(SupervisorJob() + sdkDispatcher)
-
-    private var nativeLibAvailable = false
-    private var activeApplicationId = 0L
-    private var callbackPumpJob: Job? = null
-
-    private val _isPresenceLive = MutableStateFlow(false)
-    val isPresenceLive: StateFlow<Boolean> = _isPresenceLive.asStateFlow()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var nativeOk = false
+    @Volatile private var sdkInit = false
+    @Volatile private var tokenStore: DiscordOAuthTokenStore? = null
+    @Volatile private var authCb: ((Boolean, String, String) -> Unit)? = null
+    @Volatile var currentProfile: UserProfile? = null
+    @Volatile private var lastPresence: Presence? = null
 
     init {
-        nativeLibAvailable = try {
-            Class.forName("com.discord.socialsdk.DiscordSocialSdkInit")
-            Class.forName("com.discord.socialsdk.DiscordRpcClient")
-            Class.forName("com.discord.native.engine.NativeEngine")
+        nativeOk = runCatching {
             System.loadLibrary("discord_partner_sdk")
             System.loadLibrary("bitchord_discord")
             true
-        } catch (t: Throwable) {
-            Log.e(TAG, "Discord Social SDK native/Java bridge unavailable", t)
-            false
-        }
-    }
-
-    fun bindActivity(activity: android.app.Activity) {
-        if (!nativeLibAvailable) return
-        runCatching {
-            com.discord.socialsdk.DiscordSocialSdkInit.setEngineActivity(activity)
-        }.onFailure {
-            Log.e(TAG, "DiscordSocialSdkInit.setEngineActivity failed", it)
-        }
-        sdkScope.launch {
-            initialize()
-        }
-    }
-
-    fun isSdkBinaryLoaded(): Boolean {
-        if (!nativeLibAvailable) return false
-        return runCatching { nativeIsSdkLoaded() }.getOrDefault(false)
-    }
-
-    suspend fun initialize(explicitAppId: Long? = null): Boolean = withContext(sdkDispatcher) {
-        if (!nativeLibAvailable) return@withContext false
-
-        val appId = explicitAppId
-            ?.takeIf { it > 0L }
-            ?: BuildConfig.DISCORD_CLIENT_ID.trim().toLongOrNull()
-            ?: 0L
-
-        if (appId <= 0L) return@withContext false
-        if (activeApplicationId == appId) return@withContext true
-
-        val ok = nativeInit(appId)
-        if (ok) {
-            activeApplicationId = appId
-            startCallbackPump()
-        }
-        ok
-    }
-
-    suspend fun updateToken(accessToken: String): Boolean = withContext(sdkDispatcher) {
-        if (!nativeLibAvailable) return@withContext false
-        if (activeApplicationId <= 0L) initialize()
-        nativeUpdateToken(accessToken)
-    }
-
-    suspend fun updateRichPresence(
-        activityName: String,
-        activityType: String,
-        title: String,
-        artist: String,
-        album: String,
-        artworkUrl: String?,
-        startTimestampSec: Long,
-        endTimestampSec: Long
-    ): Boolean = withContext(sdkDispatcher) {
-        if (!nativeLibAvailable || activeApplicationId <= 0L) {
-            _isPresenceLive.value = false
-            return@withContext false
-        }
-        val cover = artworkUrl?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: ""
-        val updated = nativeUpdateRichPresence(
-            activityName = activityName.ifBlank { "Zen" },
-            activityType = activityType.ifBlank { "listening" },
-            title = title,
-            artist = artist,
-            album = album,
-            artworkUrl = cover,
-            startTimestampSec = startTimestampSec,
-            endTimestampSec = endTimestampSec
-        )
-        _isPresenceLive.value = updated
-        updated
-    }
-
-    suspend fun clearRichPresence() = withContext(sdkDispatcher) {
-        if (nativeLibAvailable && activeApplicationId > 0L) {
-            nativeClearRichPresence()
-        }
-        _isPresenceLive.value = false
-    }
-
-    private fun startCallbackPump() {
-        if (callbackPumpJob?.isActive == true) return
-        callbackPumpJob = sdkScope.launch {
+        }.getOrElse { Log.e("AuralisDiscord", "Load failed", it); false }
+        scope.launch {
             while (isActive) {
-                if (nativeLibAvailable && activeApplicationId > 0L) {
-                    nativeRunCallbacks()
-                }
+                if (sdkInit) runCatching { nativePumpCallbacks() }
                 delay(50L)
             }
         }
     }
 
+    fun isSdkBinaryLoaded(): Boolean = nativeOk && runCatching { nativeIsSdkLoaded() }.getOrDefault(false)
+
+    fun bindActivity(activity: Activity) {
+        if (!nativeOk) return
+        runCatching { com.discord.socialsdk.DiscordSocialSdkInit.setEngineActivity(activity) }
+        initialize(activity.applicationContext)
+    }
+
+    @Synchronized
+    fun initialize(context: Context? = null): Boolean {
+        if (!nativeOk) return false
+        if (context != null && tokenStore == null) tokenStore = DiscordOAuthTokenStore(context.applicationContext)
+        if (!sdkInit) {
+            if (!runCatching { nativeInitialize(APPLICATION_ID) }.getOrDefault(false)) return false
+            sdkInit = true
+            tokenStore?.load()?.let { t -> runCatching { nativeResumeAuthorization(t.accessToken, t.refreshToken, t.expiresAtMs) } }
+        }
+        return true
+    }
+
+    fun hasSavedTokens(context: Context): Boolean {
+        val s = tokenStore ?: DiscordOAuthTokenStore(context.applicationContext).also { tokenStore = it }
+        return s.load()?.accessToken?.isNotBlank() == true
+    }
+
+    fun authorize(context: Context, cb: (Boolean, String, String) -> Unit) {
+        if (!initialize(context)) { cb(false, "", "Discord SDK unavailable"); return }
+        authCb = cb
+        nativeAuthorize()
+    }
+
+    fun sendPresence(context: Context, p: Presence) {
+        if (!initialize(context)) return
+        lastPresence = p
+        runCatching { nativeUpdatePresence(p.name, p.details, p.state, p.largeImage, p.largeText, "", "", p.type, true, p.posMs, p.durMs, false, p.url) }
+    }
+
+    fun setStatus(s: String) {
+        if (!sdkInit) return
+        val code = when (s.lowercase()) { "idle" -> 3; "dnd" -> 4; "invisible" -> 5; else -> 0 }
+        runCatching { nativeSetOnlineStatus(code) }
+    }
+
+    fun clearRichPresence() { lastPresence = null; if (sdkInit) runCatching { nativeClearPresence() } }
+    fun forgetAuthorization(context: Context) { (tokenStore ?: DiscordOAuthTokenStore(context.applicationContext)).clear(); clearRichPresence() }
+
+    @JvmStatic fun onAuthorizationResult(ok: Boolean, user: String, msg: String) {
+        mainHandler.post { authCb?.invoke(ok, user, msg); authCb = null }
+    }
+
+    @JvmStatic fun onSdkReady() {
+        mainHandler.post {
+            setStatus(AppSettings.discordStatus.value)
+            lastPresence?.let { p ->
+                val waited = (SystemClock.elapsedRealtime() - p.atMs).coerceAtLeast(0L)
+                runCatching { nativeUpdatePresence(p.name, p.details, p.state, p.largeImage, p.largeText, "", "", p.type, true, p.posMs + waited, p.durMs, false, p.url) }
+            }
+        }
+    }
+
+    @JvmStatic fun onCurrentUserProfile(user: String, avatar: String) {
+        currentProfile = UserProfile(user, avatar)
+        mainHandler.post { if (user.isNotBlank()) AppSettings.setDiscordAccount(user, user, avatar) }
+    }
+
+    @JvmStatic fun onAuthorizationTokens(access: String, refresh: String, exp: Int) {
+        mainHandler.post {
+            tokenStore?.save(DiscordOAuthTokens(access, refresh, System.currentTimeMillis() + exp.coerceAtLeast(0) * 1000L))
+            val u = currentProfile?.username.orEmpty().ifBlank { "authorized" }
+            AppSettings.setDiscordToken("oauth2:$u")
+            AppSettings.setDiscordRpcEnabled(true)
+        }
+    }
+
     private external fun nativeIsSdkLoaded(): Boolean
-    private external fun nativeInit(applicationId: Long): Boolean
-    private external fun nativeUpdateToken(accessToken: String): Boolean
-    private external fun nativeRunCallbacks()
-    private external fun nativeUpdateRichPresence(
-        activityName: String,
-        activityType: String,
-        title: String,
-        artist: String,
-        album: String,
-        artworkUrl: String,
-        startTimestampSec: Long,
-        endTimestampSec: Long
-    ): Boolean
-    private external fun nativeClearRichPresence()
+    private external fun nativeInitialize(applicationId: Long): Boolean
+    private external fun nativeUpdatePresence(name: String, details: String, state: String, largeImage: String, largeText: String, smallImage: String, smallText: String, activityType: String, isPlaying: Boolean, positionMs: Long, durationMs: Long, showWhenPaused: Boolean, listenUrl: String)
+    private external fun nativeSetOnlineStatus(status: Int)
+    private external fun nativeAuthorize()
+    private external fun nativeResumeAuthorization(accessToken: String, refreshToken: String, expiresAtMs: Long)
+    private external fun nativeClearPresence()
+    private external fun nativePumpCallbacks()
 }

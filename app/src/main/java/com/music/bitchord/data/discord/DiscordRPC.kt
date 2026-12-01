@@ -4,97 +4,48 @@ import android.content.Context
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.youTubeThumbnailFallback
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import java.util.Locale
+import java.net.URLEncoder
 
-class DiscordRPC(
-    val context: Context,
-    @Suppress("UNUSED_PARAMETER") token: String,
-) {
-    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
+class DiscordRPC(val context: Context, token: String) {
     suspend fun updateSong(
-        song: Song,
-        currentPlaybackTimeMillis: Long,
-        durationMillis: Long,
-        playbackSpeed: Float = 1.0f,
-        @Suppress("UNUSED_PARAMETER") useDetails: Boolean = false,
-        @Suppress("UNUSED_PARAMETER") status: String = "online",
-        @Suppress("UNUSED_PARAMETER") button1Text: String = "",
-        @Suppress("UNUSED_PARAMETER") button1Visible: Boolean = true,
-        @Suppress("UNUSED_PARAMETER") button2Text: String = "",
-        @Suppress("UNUSED_PARAMETER") button2Visible: Boolean = true,
-        activityType: String = "listening",
-        activityName: String = "",
-        audioQuality: String? = null,
+        song: Song, currentPlaybackTimeMillis: Long, durationMillis: Long, playbackSpeed: Float = 1.0f,
+        useDetails: Boolean = false, status: String = "online", button1Text: String = "", button1Visible: Boolean = true,
+        button2Text: String = "", button2Visible: Boolean = true, activityType: String = "listening",
+        activityName: String = "", audioQuality: String? = null,
     ) = runCatching {
-        val appId = DiscordAuthManager.getApplicationId(context).toLongOrNull() ?: return@runCatching
-        if (appId <= 0L) return@runCatching
-
-        val currentTime = System.currentTimeMillis()
-        val adjustedPlaybackTime = (currentPlaybackTimeMillis / playbackSpeed).toLong()
-        val calculatedStartTime = currentTime - adjustedPlaybackTime
-        val remainingDuration = (durationMillis - currentPlaybackTimeMillis).coerceAtLeast(0L)
-        val adjustedRemainingDuration = (remainingDuration / playbackSpeed).toLong()
-
-        val songTitleWithRate = if (playbackSpeed != 1.0f) {
-            "${song.title} [${String.format(Locale.ROOT, "%.2fx", playbackSpeed)}]"
-        } else {
-            song.title
+        if (!DiscordAuthManager.hasOAuthSession(context)) return@runCatching
+        val rawArt = song.artworkAt(480)?.let { youTubeThumbnailFallback(it) ?: it }.orEmpty()
+        val art = when {
+            rawArt.contains("googleusercontent.com") || rawArt.contains("mzstatic.com") || rawArt.contains("scdn.co") -> rawArt
+            rawArt.startsWith("http") -> "https://wsrv.nl/?url=${URLEncoder.encode(rawArt, "UTF-8")}&w=600&h=600&fit=cover"
+            Regex("[A-Za-z0-9_-]{11}").matches(song.videoId) -> "https://wsrv.nl/?url=${URLEncoder.encode("https://i.ytimg.com/vi/${song.videoId}/hq720.jpg", "UTF-8")}&w=600&h=600&fit=cover"
+            else -> ""
         }
-
-        val resolvedAppName = activityName.ifBlank { DEFAULT_APP_NAME }
-
-        val publicCoverUrl = song.artworkAt(ART_PX)
-            ?.let { youTubeThumbnailFallback(it) ?: it }
-            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-            ?: DiscordAuthManager.resolveItunesArtwork(song.title, song.artist)
-
-        DiscordNative.initialize(appId)
-        DiscordAuthManager.getValidAccessToken(context)?.let { oauthToken ->
-            DiscordNative.updateToken(oauthToken)
-        }
-
-        DiscordNative.updateRichPresence(
-            activityName = resolvedAppName,
-            activityType = activityType,
-            title = songTitleWithRate,
-            artist = song.artist,
-            album = song.albumName ?: audioQuality ?: resolvedAppName,
-            artworkUrl = publicCoverUrl,
-            startTimestampSec = calculatedStartTime / 1000L,
-            endTimestampSec = (currentTime + adjustedRemainingDuration) / 1000L
-        )
+        val kind = when (activityType.lowercase()) { "playing" -> "Playing"; "watching" -> "Watching"; "competing" -> "Competing"; else -> "Listening" }
+        val url = if (button1Visible && Regex("[A-Za-z0-9_-]{11}").matches(song.videoId)) watchUrl(song) else ""
+        DiscordNative.setStatus(status)
+        DiscordNative.sendPresence(context, DiscordNative.Presence(
+            name = activityName.ifBlank { DEFAULT_APP_NAME },
+            details = song.title.take(128),
+            state = song.artist.take(128),
+            largeImage = art,
+            largeText = (song.albumName ?: audioQuality ?: song.title).take(128),
+            type = kind,
+            posMs = currentPlaybackTimeMillis.coerceAtLeast(0L),
+            durMs = durationMillis.coerceAtLeast(0L),
+            url = url,
+        ))
     }
 
-    suspend fun close() {
-        DiscordNative.clearRichPresence()
-    }
-
-    fun closeRPC() {
-        cleanupScope.launch {
-            DiscordNative.clearRichPresence()
-        }
-    }
+    suspend fun close() = DiscordNative.clearRichPresence()
+    fun closeRPC() = DiscordNative.clearRichPresence()
 
     companion object {
         const val DEFAULT_APP_NAME = "Zen"
         const val PROJECT_URL = "https://github.com/pxper_-source/Apple-Moozic"
         const val DEFAULT_BUTTON_1 = "Listen on YouTube Music"
         const val DEFAULT_BUTTON_2 = "Zen"
-        private const val ART_PX = 480
-
-        fun watchUrl(song: Song): String =
-            "https://music.youtube.com/watch?v=${song.videoId}"
-
-        fun resolveVariables(text: String, song: Song): String {
-            return text
-                .replace("{song_name}", song.title)
-                .replace("{artist_name}", song.artist)
-                .replace("{album_name}", song.albumName ?: "")
-        }
+        fun watchUrl(song: Song): String = "https://music.youtube.com/watch?v=${song.videoId}"
+        fun resolveVariables(text: String, song: Song): String = text.replace("{song_name}", song.title).replace("{artist_name}", song.artist).replace("{album_name}", song.albumName ?: "")
     }
 }
