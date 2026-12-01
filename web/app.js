@@ -5,13 +5,38 @@
   const PLAY_SVG = '<polygon points="6 3 20 12 6 21 6 3"/>';
   const PAUSE_SVG = '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
 
-  const CURATED_QUERIES = [
+  const DISCOVERY_POOL = [
     "Cigarettes After Sex",
     "Radiohead",
     "Djo End of Beginning",
     "Mac DeMarco",
-    "The Strokes"
+    "The Strokes",
+    "Beach House",
+    "TV Girl",
+    "Nirvana",
+    "Pixies",
+    "Mr.Kitty After Dark",
+    "Tame Impala",
+    "Arctic Monkeys"
   ];
+
+  const savedPrefs = JSON.parse(localStorage.getItem("zen_web_settings") || "{}");
+  const settings = {
+    quality: savedPrefs.quality || "high",
+    reducedBlur: Boolean(savedPrefs.reducedBlur),
+    ambientMesh: savedPrefs.ambientMesh !== false,
+    autoplay: savedPrefs.autoplay !== false
+  };
+
+  function applySettings() {
+    document.documentElement.style.setProperty("--glass-blur", settings.reducedBlur ? "8px" : "26px");
+    $("meshBg").classList.toggle("off", !settings.ambientMesh);
+    $("settingQuality").value = settings.quality;
+    $("settingReducedBlur").checked = settings.reducedBlur;
+    $("settingAmbientMesh").checked = settings.ambientMesh;
+    $("settingAutoplay").checked = settings.autoplay;
+    localStorage.setItem("zen_web_settings", JSON.stringify(settings));
+  }
 
   const state = {
     extReady: false,
@@ -20,6 +45,15 @@
     index: -1,
     pending: new Map()
   };
+
+  function shuffle(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
 
   // Extension postMessage RPC bridge
   window.addEventListener("message", (ev) => {
@@ -63,16 +97,14 @@
   }
   window.postMessage({ source: "zen-web", type: "ZEN_PING" }, "*");
 
-  // Public cover-art catalog fallback when companion extension is not yet loaded
-  async function fetchPublicCatalog(query) {
-    const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=15`);
+  async function fetchPublicCatalog(query, limit = 6) {
+    const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=${limit}`);
     const data = await res.json();
     return (data.results || []).map((r) => ({
       videoId: null,
       title: r.trackName,
       artist: r.artistName,
-      artwork: (r.artworkUrl100 || "").replace("100x100bb", "600x600bb"),
-      needsExtension: true
+      artwork: (r.artworkUrl100 || "").replace("100x100bb", "600x600bb")
     }));
   }
 
@@ -107,7 +139,7 @@
   });
 
   function updateMeshFromArt(url) {
-    if (!url) return;
+    if (!url || !settings.ambientMesh) return;
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
@@ -227,23 +259,38 @@
     ensureEq();
     if (audioCtx.state === "suspended") await audioCtx.resume();
 
-    const { streamUrl } = await callExt("RESOLVE_STREAM", { videoId: track.videoId });
+    const { streamUrl } = await callExt("RESOLVE_STREAM", {
+      videoId: track.videoId,
+      quality: settings.quality
+    });
     audio.src = streamUrl;
     await audio.play();
   }
 
+  // Multi-artist parallel fetch + deduplication + Fisher-Yates shuffle
   async function loadHomeFeed() {
-    const seed = CURATED_QUERIES[Math.floor(Math.random() * CURATED_QUERIES.length)];
+    const seeds = shuffle(DISCOVERY_POOL).slice(0, 6);
+    $("quickTitle").textContent = "Quick Picks";
+    $("quickSub").textContent = state.extReady ? "Mixed from YouTube Music" : "Connect extension to stream";
     try {
-      const tracks = state.extReady
-        ? (await callExt("SEARCH_YTM", { query: seed })).tracks
-        : await fetchPublicCatalog(seed);
-      $("quickTitle").textContent = "Quick Picks";
-      $("quickSub").textContent = state.extReady ? "Streaming via YouTube Music" : "Connect extension to play full streams";
-      if (tracks && tracks.length) {
-        renderHero(tracks.slice(0, 3).map((t, i) => ({ ...t, tag: ["Top Pick", "Featured", "Trending"][i] })));
-        renderQuickGrid(tracks.slice(0, 12));
-        renderCardShelf(tracks.slice(3, 15));
+      const batches = await Promise.all(
+        seeds.map((q) =>
+          state.extReady
+            ? callExt("SEARCH_YTM", { query: q }).then((r) => (r.tracks || []).slice(0, 4)).catch(() => [])
+            : fetchPublicCatalog(q, 4).catch(() => [])
+        )
+      );
+      const seen = new Set();
+      const mixed = shuffle(batches.flat()).filter((t) => {
+        const key = `${t.title.toLowerCase()}|${t.artist.toLowerCase()}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      if (mixed.length) {
+        renderHero(mixed.slice(0, 3).map((t, i) => ({ ...t, tag: ["Top Pick", "Featured Mix", "Trending"][i] })));
+        renderQuickGrid(mixed.slice(0, 12));
+        renderCardShelf(mixed.slice(3, 15));
       }
     } catch (e) {
       $("quickSub").textContent = e.message;
@@ -254,10 +301,10 @@
     if (!query.trim()) return loadHomeFeed();
     $("pageHeading").textContent = "Search";
     $("quickTitle").textContent = `Top Results for "${query}"`;
-    $("quickSub").textContent = state.extReady ? "YouTube Music" : "Preview catalog — connect extension to stream";
+    $("quickSub").textContent = state.extReady ? "YouTube Music" : "Connect extension to stream";
     const tracks = state.extReady
       ? (await callExt("SEARCH_YTM", { query })).tracks
-      : await fetchPublicCatalog(query);
+      : await fetchPublicCatalog(query, 15);
     renderHero((tracks || []).slice(0, 3).map((t) => ({ ...t, tag: "Top Match" })));
     renderQuickGrid(tracks || []);
     renderCardShelf((tracks || []).slice(3));
@@ -270,13 +317,15 @@
       state.view = btn.dataset.view;
       if (state.view === "explore") {
         $("pageHeading").textContent = "Explore";
-        runSearch("indie dream pop alternative");
+        loadHomeFeed();
       } else {
         $("pageHeading").textContent = "Listen Now";
         loadHomeFeed();
       }
     };
   });
+
+  $("shuffleMixBtn").onclick = () => loadHomeFeed();
 
   let timer;
   const onSearchInput = (e) => {
@@ -294,10 +343,19 @@
   $("miniBar").onclick = () => $("playerSheet").classList.add("open");
   $("closeSheetBtn").onclick = $("sheetCloseIcon").onclick = () => $("playerSheet").classList.remove("open");
 
+  // Modals & Settings Listeners
   $("openEqBtn").onclick = () => $("eqModal").classList.add("open");
   $("closeEqBtn").onclick = () => $("eqModal").classList.remove("open");
   $("openExtModalBtn").onclick = $("topExtChip").onclick = $("bannerSetupBtn").onclick = () => $("extModal").classList.add("open");
   $("closeExtBtn").onclick = $("doneExtBtn").onclick = () => $("extModal").classList.remove("open");
+
+  $("sidebarSettingsBtn").onclick = $("topSettingsBtn").onclick = $("mobileSettingsBtn").onclick = () => $("settingsModal").classList.add("open");
+  $("closeSettingsBtn").onclick = $("doneSettingsBtn").onclick = () => $("settingsModal").classList.remove("open");
+
+  $("settingQuality").onchange = (e) => { settings.quality = e.target.value; applySettings(); };
+  $("settingReducedBlur").onchange = (e) => { settings.reducedBlur = e.target.checked; applySettings(); };
+  $("settingAmbientMesh").onchange = (e) => { settings.ambientMesh = e.target.checked; applySettings(); };
+  $("settingAutoplay").onchange = (e) => { settings.autoplay = e.target.checked; applySettings(); };
 
   $("volSlider").oninput = (e) => { audio.volume = Number(e.target.value); };
   $("speedSlider").oninput = (e) => {
@@ -314,7 +372,9 @@
     $("miniPlayIcon").innerHTML = $("sheetPlayIcon").innerHTML = PLAY_SVG;
     $("playerSheet").classList.remove("is-playing");
   });
-  audio.addEventListener("ended", () => $("sheetNextBtn").click());
+  audio.addEventListener("ended", () => {
+    if (settings.autoplay) $("sheetNextBtn").click();
+  });
   audio.addEventListener("timeupdate", () => {
     if (!audio.duration) return;
     const ratio = audio.currentTime / audio.duration;
@@ -327,5 +387,6 @@
     if (audio.duration) audio.currentTime = (Number(e.target.value) / 1000) * audio.duration;
   };
 
+  applySettings();
   loadHomeFeed();
 })();

@@ -84,8 +84,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const formats = (data.streamingData?.adaptiveFormats || [])
         .filter((f) => f.mimeType?.startsWith("audio/") && f.url)
         .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+      const pref = msg.payload?.quality || "high";
+      const chosen = pref === "standard"
+        ? (formats.find((f) => (f.bitrate || 0) <= 140000) || formats[formats.length - 1])
+        : formats[0];
       if (!formats.length) throw new Error("No direct audio stream returned");
-      return { streamUrl: formats[0].url, bitrate: formats[0].bitrate };
+      return { streamUrl: chosen.url, bitrate: chosen.bitrate };
     }
     throw new Error("Unknown message type");
   })()
