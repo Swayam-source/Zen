@@ -40,7 +40,7 @@ void logError(const std::string& message) {
     __android_log_print(ANDROID_LOG_ERROR, kLogTag, "%s", message.c_str());
 }
 
-std::string toString(JNIEnv* env, jstring value) {
+std::string toString(JNIEnv* env, jstring) {
     if (value == nullptr) return {};
     const char* chars = env->GetStringUTFChars(value, nullptr);
     if (chars == nullptr) return {};
@@ -155,7 +155,7 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeInitialize(
 }
 
 namespace {
-std::optional<std::string> optionalOf(JNIEnv* env, jstring value) {
+std::optional<std::string> optionalOf(JNIEnv* env, jstring) {
     std::string text = toString(env, value);
     if (text.empty()) return std::nullopt;
     return text;
