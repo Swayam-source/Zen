@@ -12,7 +12,7 @@
 
 namespace {
 constexpr char kLogTag[] = "AuralisDiscord";
-constexpr uint64_t kApplicationId = 1553114990909591732ULL;
+constexpr uint64_t kApplicationId = 1575110541645455441ULL;
 
 std::recursive_mutex clientMutex;
 std::unique_ptr<discordpp::Client> client;

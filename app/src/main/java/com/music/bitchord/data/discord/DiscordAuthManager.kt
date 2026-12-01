@@ -17,6 +17,7 @@ object DiscordAuthManager {
     fun disconnect(context: Context) { DiscordNative.forgetAuthorization(context) }
 
     fun launchOneTapAuthorize(context: Context) {
+        DiscordNative.forgetAuthorization(context)
         DiscordNative.authorize(context) { ok, user, detail ->
             if (ok) {
                 val u = user.ifBlank { "Discord User" }

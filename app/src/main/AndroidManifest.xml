@@ -300,7 +300,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="discord-1553114990909591732" android:path="/authorize/callback" />
+                <data android:scheme="discord-1575110541645455441" android:path="/authorize/callback" />
             </intent-filter>
         </activity>
         <service android:name="com.discord.socialsdk.ForegroundService" android:exported="false" />

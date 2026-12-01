@@ -10,7 +10,7 @@ import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.*
 
 object DiscordNative {
-    const val APPLICATION_ID = 1553114990909591732L
+    const val APPLICATION_ID = 1575110541645455441L
     data class UserProfile(val username: String, val avatarUrl: String)
     data class Presence(val name: String, val details: String, val state: String, val largeImage: String, val largeText: String, val type: String, val posMs: Long, val durMs: Long, val url: String, val atMs: Long = SystemClock.elapsedRealtime())
 
