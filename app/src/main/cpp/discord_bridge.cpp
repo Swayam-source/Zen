@@ -255,7 +255,7 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeAuthorize(JNIEnv*, jobj
     auto verifier = client->CreateAuthorizationCodeVerifier();
     discordpp::AuthorizationArgs args;
     args.SetClientId(kApplicationId);
-    args.SetScopes(discordpp::Client::GetDefaultPresenceScopes());
+    args.SetScopes("sdk.social_layer_presence");
     args.SetCodeChallenge(verifier.Challenge());
     client->Authorize(std::move(args), [verifier = std::move(verifier)](
         discordpp::ClientResult result,
@@ -287,10 +287,7 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeAuthorize(JNIEnv*, jobj
                 uint64_t,
                 std::string username
             ) {
-                if (!userResult.Successful()) {
-                    notifyAuthorization(false, "", "Discord could not load the account.");
-                    return;
-                }
+                if (!userResult.Successful()) username = "";
                 std::lock_guard<std::recursive_mutex> tokenLock(clientMutex);
                 if (!client) return;
                 client->UpdateToken(tokenType, accessToken, [username, accessToken, refreshToken, expiresIn](discordpp::ClientResult updateResult) {
