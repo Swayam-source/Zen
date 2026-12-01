@@ -104,8 +104,8 @@ export class PartyError extends Error {
 
 // ---- Settings: the server, a nickname -------------------------------------------------
 
-const SETTINGS_KEY = 'bitchord:party';
-const SESSION_KEY = 'bitchord:party-session';
+const SETTINGS_KEY = 'zen:party';
+const SESSION_KEY = 'zen:party-session';
 
 interface Settings {
   customServer: string;
@@ -136,10 +136,10 @@ let server: string | null = null;
 export const clock = new ServerClock();
 
 function deviceId(): string {
-  let id = localStorage.getItem('bitchord:deviceId');
+  let id = localStorage.getItem('zen:deviceId');
   if (!id) {
     id = crypto.randomUUID();
-    localStorage.setItem('bitchord:deviceId', id);
+    localStorage.setItem('zen:deviceId', id);
   }
   return id;
 }
@@ -307,7 +307,7 @@ export function partyServer(): string | null {
 
 // ---- Recent kicks (a door that stays shut on this device for a day) ------------------------
 
-const KICKS_KEY = 'bitchord:party-kicked';
+const KICKS_KEY = 'zen:party-kicked';
 
 function recentKicks(): Record<string, number> {
   try {
@@ -413,7 +413,7 @@ function connect(): void {
     const { code } = useParty.getState();
     if (id !== loopId || !code || !token || !server) return;
     useParty.setState({ connection: 'connecting' });
-    const ws = new WebSocket(`${server.replace(/^http/, 'ws')}/ws/parties/${code}`, ['bitchord.v1', `bitchord.token.${token}`]);
+    const ws = new WebSocket(`${server.replace(/^http/, 'ws')}/ws/parties/${code}`, ['zen.v1', `zen.token.${token}`]);
     socket = ws;
     let opened = false;
     ws.onopen = () => {

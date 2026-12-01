@@ -19,7 +19,7 @@ function devExtensionId(): string {
 // make a party, so a production build stops instead of shipping that.
 function requirePartyServer(mode: string): void {
   const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'VITE_');
-  env.VITE_PARTY_SERVER_URL ||= "https://party.bitchord.app";
+  env.VITE_PARTY_SERVER_URL ||= "https://party.zen.app";
   if (!env.VITE_PARTY_SERVER_URL?.trim()) {
     throw new Error('VITE_PARTY_SERVER_URL is not set (app/.env.local, or the Cloudflare Pages environment).');
   }

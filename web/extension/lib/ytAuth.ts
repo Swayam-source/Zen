@@ -1,4 +1,4 @@
-import type { YtAccount, YtAuthState, YtChannel } from '@bitchord/shared/bridge';
+import type { YtAccount, YtAuthState, YtChannel } from '@zen/shared/bridge';
 import { installExtensionFetchRule } from './rules';
 
 /**
