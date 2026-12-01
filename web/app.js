@@ -5,17 +5,6 @@
   const PLAY_SVG = '<polygon points="6 3 20 12 6 21 6 3"/>';
   const PAUSE_SVG = '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
 
-  const monoSvg = (glyph) =>
-    "data:image/svg+xml," +
-    encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 0 320 320">` +
-      `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#222226"/><stop offset="100%" stop-color="#0b0b0d"/></linearGradient></defs>` +
-      `<rect width="320" height="320" fill="url(#g)"/>` +
-      `<circle cx="160" cy="160" r="88" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>` +
-      `<text x="160" y="174" text-anchor="middle" fill="#ffffff" font-family="-apple-system,sans-serif" font-size="44" font-weight="600">${glyph}</text>` +
-      `</svg>`
-    );
-
   const CURATED_QUERIES = [
     "Cigarettes After Sex",
     "Radiohead",
@@ -24,18 +13,11 @@
     "The Strokes"
   ];
 
-  const PLACEHOLDER_SEEDS = [
-    { videoId: "demo-1", title: "Connect Companion Bridge", artist: "Load web/extension in Brave or Chrome", tag: "Step 1", artwork: monoSvg("Z"), isPlaceholder: true },
-    { videoId: "demo-2", title: "Direct YouTube Music Stream", artist: "Zero backend proxies or local downloads", tag: "Pure Stream", artwork: monoSvg("▶"), isPlaceholder: true },
-    { videoId: "demo-3", title: "Synced Lyrics & 5-Band EQ", artist: "Real-time lyrics + Web Audio DSP", tag: "Liquid Glass", artwork: monoSvg("≡"), isPlaceholder: true }
-  ];
-
   const state = {
     extReady: false,
     view: "home",
     queue: [],
     index: -1,
-    lyrics: [],
     pending: new Map()
   };
 
@@ -81,6 +63,19 @@
   }
   window.postMessage({ source: "zen-web", type: "ZEN_PING" }, "*");
 
+  // Public cover-art catalog fallback when companion extension is not yet loaded
+  async function fetchPublicCatalog(query) {
+    const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=15`);
+    const data = await res.json();
+    return (data.results || []).map((r) => ({
+      videoId: null,
+      title: r.trackName,
+      artist: r.artistName,
+      artwork: (r.artworkUrl100 || "").replace("100x100bb", "600x600bb"),
+      needsExtension: true
+    }));
+  }
+
   // Web Audio 5-Band EQ
   let audioCtx, filters = [];
   function ensureEq() {
@@ -111,7 +106,6 @@
     $("eqSliders").appendChild(div);
   });
 
-  // Monochrome Luminance Mesh Tint from Cover Art
   function updateMeshFromArt(url) {
     if (!url) return;
     const img = new Image();
@@ -135,34 +129,6 @@
     img.src = url;
   }
 
-  // Synced Lyrics (LRCLIB)
-  async function loadLyrics(track) {
-    state.lyrics = [];
-    $("lyricsBox").innerHTML = `<div class="lyric-line active">Searching synced lyrics…</div>`;
-    try {
-      const cleanTitle = track.title.replace(/\(.*?\)|\[.*?\]/g, "").trim();
-      const q = new URLSearchParams({ track_name: cleanTitle, artist_name: track.artist });
-      const res = await fetch(`https://lrclib.net/api/get?${q}`);
-      if (!res.ok) throw new Error();
-      const data = await res.json();
-      const raw = data.syncedLyrics || "";
-      state.lyrics = raw.split("\n").map((line) => {
-        const m = line.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/);
-        return m ? { time: Number(m[1]) * 60 + Number(m[2]), text: m[3] || "•••" } : null;
-      }).filter(Boolean);
-      if (!state.lyrics.length) throw new Error();
-      $("lyricsBox").innerHTML = state.lyrics
-        .map((l, i) => `<div class="lyric-line" data-idx="${i}">${l.text}</div>`)
-        .join("");
-      $("lyricsBox").querySelectorAll(".lyric-line").forEach((el) => {
-        el.onclick = () => { audio.currentTime = state.lyrics[Number(el.dataset.idx)].time; };
-      });
-    } catch (_) {
-      $("lyricsBox").innerHTML = `<div class="lyric-line active">${track.title}</div><div class="lyric-line near-1">${track.artist}</div>`;
-    }
-  }
-
-  // Renderers
   function renderHero(items) {
     $("heroGrid").innerHTML = items.slice(0, 3).map((t, i) => `
       <div class="hero-card" data-hero="${i}">
@@ -179,13 +145,8 @@
     `).join("");
     $("heroGrid").querySelectorAll(".hero-card").forEach((card) => {
       card.onclick = () => {
-        const item = items[Number(card.dataset.hero)];
-        if (item.isPlaceholder) {
-          $("extModal").classList.add("open");
-        } else {
-          state.queue = items;
-          playAt(Number(card.dataset.hero));
-        }
+        state.queue = items;
+        playAt(Number(card.dataset.hero));
       };
     });
   }
@@ -207,14 +168,7 @@
       </div>
     `).join("");
     $("quickGrid").querySelectorAll(".song-row").forEach((row) => {
-      row.onclick = () => {
-        const idx = Number(row.dataset.qi);
-        if (tracks[idx].isPlaceholder) {
-          $("extModal").classList.add("open");
-        } else {
-          playAt(idx);
-        }
-      };
+      row.onclick = () => playAt(Number(row.dataset.qi));
     });
     renderQueuePanel();
   }
@@ -234,13 +188,8 @@
     `).join("");
     $("cardShelf").querySelectorAll(".media-card").forEach((card) => {
       card.onclick = () => {
-        const idx = Number(card.dataset.ci);
-        if (tracks[idx].isPlaceholder) {
-          $("extModal").classList.add("open");
-        } else {
-          state.queue = tracks;
-          playAt(idx);
-        }
+        state.queue = tracks;
+        playAt(Number(card.dataset.ci));
       };
     });
   }
@@ -262,15 +211,18 @@
 
   async function playAt(idx) {
     const track = state.queue[idx];
-    if (!track || track.isPlaceholder) return;
+    if (!track) return;
+    if (!state.extReady || !track.videoId) {
+      $("extModal").classList.add("open");
+      return;
+    }
     state.index = idx;
 
-    $("miniCover").src = $("sheetArt").src = track.artwork || monoSvg("Z");
+    $("miniCover").src = $("sheetArt").src = track.artwork || "./favicon.png";
     $("miniTitle").textContent = $("sheetTitle").textContent = track.title;
     $("miniArtist").textContent = $("sheetArtist").textContent = track.artist;
     updateMeshFromArt(track.artwork);
     renderQuickGrid(state.queue);
-    loadLyrics(track);
 
     ensureEq();
     if (audioCtx.state === "suspended") await audioCtx.resume();
@@ -281,17 +233,13 @@
   }
 
   async function loadHomeFeed() {
-    if (!state.extReady) {
-      renderHero(PLACEHOLDER_SEEDS);
-      renderQuickGrid(PLACEHOLDER_SEEDS);
-      renderCardShelf(PLACEHOLDER_SEEDS);
-      return;
-    }
+    const seed = CURATED_QUERIES[Math.floor(Math.random() * CURATED_QUERIES.length)];
     try {
-      const seed = CURATED_QUERIES[Math.floor(Math.random() * CURATED_QUERIES.length)];
+      const tracks = state.extReady
+        ? (await callExt("SEARCH_YTM", { query: seed })).tracks
+        : await fetchPublicCatalog(seed);
       $("quickTitle").textContent = "Quick Picks";
-      $("quickSub").textContent = "Streaming via YouTube Music";
-      const { tracks } = await callExt("SEARCH_YTM", { query: seed });
+      $("quickSub").textContent = state.extReady ? "Streaming via YouTube Music" : "Connect extension to play full streams";
       if (tracks && tracks.length) {
         renderHero(tracks.slice(0, 3).map((t, i) => ({ ...t, tag: ["Top Pick", "Featured", "Trending"][i] })));
         renderQuickGrid(tracks.slice(0, 12));
@@ -304,20 +252,17 @@
 
   async function runSearch(query) {
     if (!query.trim()) return loadHomeFeed();
-    if (!state.extReady) {
-      $("extModal").classList.add("open");
-      return;
-    }
     $("pageHeading").textContent = "Search";
     $("quickTitle").textContent = `Top Results for "${query}"`;
-    $("quickSub").textContent = "YouTube Music";
-    const { tracks } = await callExt("SEARCH_YTM", { query });
+    $("quickSub").textContent = state.extReady ? "YouTube Music" : "Preview catalog — connect extension to stream";
+    const tracks = state.extReady
+      ? (await callExt("SEARCH_YTM", { query })).tracks
+      : await fetchPublicCatalog(query);
     renderHero((tracks || []).slice(0, 3).map((t) => ({ ...t, tag: "Top Match" })));
     renderQuickGrid(tracks || []);
     renderCardShelf((tracks || []).slice(3));
   }
 
-  // Navigation Views
   document.querySelectorAll("[data-view]").forEach((btn) => {
     btn.onclick = () => {
       document.querySelectorAll(".nav-item").forEach((n) => n.classList.remove("active"));
@@ -333,7 +278,6 @@
     };
   });
 
-  // Search Inputs
   let timer;
   const onSearchInput = (e) => {
     clearTimeout(timer);
@@ -342,27 +286,14 @@
   $("desktopSearch").addEventListener("input", onSearchInput);
   $("mobileSearch").addEventListener("input", onSearchInput);
 
-  // Player Controls & Sheet
   const togglePlay = () => (audio.paused ? audio.play() : audio.pause());
   $("miniPlayBtn").onclick = $("sheetPlayBtn").onclick = (e) => { e.stopPropagation(); togglePlay(); };
   $("miniNextBtn").onclick = $("sheetNextBtn").onclick = (e) => { e.stopPropagation(); if (state.queue.length) playAt((state.index + 1) % state.queue.length); };
   $("miniPrevBtn").onclick = $("sheetPrevBtn").onclick = (e) => { e.stopPropagation(); if (state.queue.length) playAt((state.index - 1 + state.queue.length) % state.queue.length); };
 
   $("miniBar").onclick = () => $("playerSheet").classList.add("open");
-  $("miniLyricsBtn").onclick = (e) => { e.stopPropagation(); $("playerSheet").classList.add("open"); };
   $("closeSheetBtn").onclick = $("sheetCloseIcon").onclick = () => $("playerSheet").classList.remove("open");
 
-  document.querySelectorAll(".panel-tab").forEach((tab) => {
-    tab.onclick = () => {
-      document.querySelectorAll(".panel-tab").forEach((t) => t.classList.remove("active"));
-      tab.classList.add("active");
-      const showLyrics = tab.dataset.panel === "lyrics";
-      $("lyricsBox").style.display = showLyrics ? "flex" : "none";
-      $("queueBox").style.display = showLyrics ? "none" : "flex";
-    };
-  });
-
-  // Modals & Sliders
   $("openEqBtn").onclick = () => $("eqModal").classList.add("open");
   $("closeEqBtn").onclick = () => $("eqModal").classList.remove("open");
   $("openExtModalBtn").onclick = $("topExtChip").onclick = $("bannerSetupBtn").onclick = () => $("extModal").classList.add("open");
@@ -391,20 +322,6 @@
     $("miniProgressFill").style.width = `${(ratio * 100).toFixed(2)}%`;
     $("curTime").textContent = fmt(audio.currentTime);
     $("durTime").textContent = fmt(audio.duration);
-
-    if (state.lyrics.length) {
-      let activeIdx = 0;
-      for (let i = 0; i < state.lyrics.length; i++) {
-        if (audio.currentTime >= state.lyrics[i].time) activeIdx = i;
-      }
-      $("lyricsBox").querySelectorAll(".lyric-line").forEach((el, idx) => {
-        const diff = Math.abs(idx - activeIdx);
-        el.classList.toggle("active", diff === 0);
-        el.classList.toggle("near-1", diff === 1);
-        el.classList.toggle("near-2", diff === 2);
-        if (diff === 0) el.scrollIntoView({ block: "center", behavior: "smooth" });
-      });
-    }
   });
   $("scrubber").oninput = (e) => {
     if (audio.duration) audio.currentTime = (Number(e.target.value) / 1000) * audio.duration;

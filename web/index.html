@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
   <title>Zen — Liquid Glass Web Player</title>
+  <link rel="icon" type="image/png" href="./favicon.png" />
+  <link rel="apple-touch-icon" href="./favicon.png" />
   <link rel="stylesheet" href="./zen-glass.css" />
 </head>
 <body>
@@ -14,7 +16,7 @@
     <!-- Frosted Monochrome Sidebar -->
     <aside class="sidebar">
       <div class="brand-row">
-        <div class="brand-mark">Z</div>
+        <img class="brand-logo" src="./logo.svg" onerror="this.onerror=null;this.src='./favicon.png';" alt="Zen" />
         <span class="brand-name">Zen</span>
       </div>
 
@@ -65,25 +67,22 @@
       <div class="mobile-search-wrap">
         <div class="sidebar-search" style="margin-bottom:0;">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <input id="mobileSearch" type="search" placeholder="Artists, songs, lyrics, and more" autocomplete="off" />
+          <input id="mobileSearch" type="search" placeholder="Artists, songs, and more" autocomplete="off" />
         </div>
       </div>
 
-      <!-- Setup Banner (Auto-hides once Extension Connects) -->
       <section class="setup-banner" id="setupBanner">
         <div>
           <h3>Connect the Zen Companion Extension to Stream YouTube Music</h3>
-          <p>Load <code>web/extension</code> unpacked in Brave or Chrome to unlock instant search, direct high-bitrate audio streaming, and synced lyrics.</p>
+          <p>Load <code>web/extension</code> unpacked in Brave or Chrome to unlock instant search and direct high-bitrate audio streaming.</p>
         </div>
         <button class="btn-primary" id="bannerSetupBtn">How to Connect</button>
       </section>
 
-      <!-- Featured Hero Row -->
       <section id="heroSection">
         <div class="hero-grid" id="heroGrid"></div>
       </section>
 
-      <!-- Quick Picks Compact Song Grid -->
       <section>
         <div class="section-header">
           <h2 class="section-title" id="quickTitle">Quick Picks</h2>
@@ -92,7 +91,6 @@
         <div class="quick-grid" id="quickGrid"></div>
       </section>
 
-      <!-- Visual Cards Shelf -->
       <section id="shelfSection">
         <div class="section-header">
           <h2 class="section-title" id="shelfTitle">Recommended Mixes & Singles</h2>
@@ -107,7 +105,7 @@
   <div class="floating-dock">
     <div class="liquid-glass liquid-pill glass-mini-bar" id="miniBar">
       <div class="mini-left">
-        <img class="mini-cover" id="miniCover" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Crect width='80' height='80' fill='%23161619'/%3E%3C/svg%3E" alt="" />
+        <img class="mini-cover" id="miniCover" src="./favicon.png" alt="" />
         <div class="mini-text">
           <div class="mini-song" id="miniTitle">Ready to Stream</div>
           <div class="mini-artist" id="miniArtist">Select any track to play</div>
@@ -127,9 +125,6 @@
       </div>
 
       <div class="mini-right">
-        <button class="ctrl-btn" id="miniLyricsBtn" title="Synced Lyrics">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        </button>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-secondary);"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
         <input class="vol-slider" id="volSlider" type="range" min="0" max="1" step="0.02" value="1" />
       </div>
@@ -145,7 +140,7 @@
     </div>
   </div>
 
-  <!-- Full-Screen Liquid Glass Now Playing Sheet -->
+  <!-- Full-Screen Liquid Glass Now Playing Sheet (Artwork + Queue, No Lyrics) -->
   <section class="player-sheet" id="playerSheet" aria-label="Now Playing">
     <div class="sheet-top">
       <div style="width:36px;"></div>
@@ -157,7 +152,7 @@
 
     <div class="sheet-body">
       <div class="hero-art-stage">
-        <img class="sheet-artwork" id="sheetArt" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='400'%3E%3Crect width='400' height='400' fill='%23161619'/%3E%3C/svg%3E" alt="" />
+        <img class="sheet-artwork" id="sheetArt" src="./favicon.png" alt="" />
         <div class="sheet-controls-box">
           <div style="min-width:0;">
             <div class="sheet-title" id="sheetTitle">Not Playing</div>
@@ -182,14 +177,8 @@
       </div>
 
       <div class="sheet-right-panel">
-        <div class="panel-tabs">
-          <button class="panel-tab active" data-panel="lyrics">Lyrics</button>
-          <button class="panel-tab" data-panel="queue">Up Next</button>
-        </div>
-        <div class="lyrics-scroller" id="lyricsBox">
-          <div class="lyric-line active">Play any track to view time-synced lyrics</div>
-        </div>
-        <div class="lyrics-scroller" id="queueBox" style="display:none;mask-image:none;-webkit-mask-image:none;padding:8px 0;gap:6px;"></div>
+        <div class="queue-header">Up Next</div>
+        <div class="queue-scroller" id="queueBox"></div>
       </div>
     </div>
   </section>
