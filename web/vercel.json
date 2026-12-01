@@ -1,10 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "pnpm --dir extension zip && pnpm --dir app build && mkdir -p app/dist/downloads && cp extension/.output/*-chrome.zip app/dist/zen-extension-chrome.zip && cp extension/.output/*-chrome.zip app/dist/downloads/zen-extension-chrome.zip && cp extension/.output/*-chrome.zip app/dist/zen-extension.zip",
+  "buildCommand": "node build-vercel.mjs",
   "outputDirectory": "app/dist",
   "rewrites": [
     {
-      "source": "/((?!.*\\.zip$).*)",
+      "source": "/((?!.*\\\\.zip$).*)",
       "destination": "/index.html"
     }
   ]
