@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Zen Companion Bridge",
+  "version": "1.0.0",
+  "description": "Connects Zen Web Player directly to YouTube Music without proxy servers.",
+  "permissions": ["declarativeNetRequest"],
+  "host_permissions": [
+    "https://music.youtube.com/*",
+    "https://*.googlevideo.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://swayam-source.github.io/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": ["content-bridge.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

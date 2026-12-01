@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <title>Zen — Web Player</title>
+  <link rel="stylesheet" href="./zen-glass.css" />
+</head>
+<body>
+  <div class="zen-mesh-bg" id="meshBg"></div>
+
+  <div class="zen-app">
+    <header class="zen-topbar">
+      <h1 class="zen-page-title" id="pageTitle">Listen Now</h1>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="zen-liquid-glass zen-status-pill" id="eqBtn" title="Equalizer & Speed">EQ</button>
+        <div class="zen-liquid-glass zen-status-pill" id="extBadge">
+          <span class="zen-dot" id="extDot"></span>
+          <span id="extText">Extension Offline</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="zen-container">
+      <div class="zen-liquid-glass zen-search-bar" id="searchBarWrap">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="searchInput" type="search" placeholder="Artists, songs, lyrics, and more" autocomplete="off" />
+      </div>
+
+      <h2 class="zen-section-title" id="sectionTitle">Quick Picks</h2>
+      <div class="zen-track-list" id="trackList"></div>
+    </main>
+  </div>
+
+  <!-- Two-Row Floating GlassNavBar -->
+  <nav class="zen-nav-dock" aria-label="Primary">
+    <div class="zen-liquid-glass zen-mini-player hidden" id="miniPlayer">
+      <img class="zen-mini-art" id="miniArt" alt="" />
+      <div class="zen-mini-info">
+        <div class="zen-mini-title" id="miniTitle">Not Playing</div>
+        <div class="zen-mini-artist" id="miniArtist">Zen</div>
+      </div>
+      <button class="zen-icon-btn" id="miniPlayBtn" aria-label="Play or Pause">▶</button>
+      <button class="zen-icon-btn" id="miniNextBtn" aria-label="Next">⏭</button>
+    </div>
+
+    <div class="zen-nav-row">
+      <div class="zen-liquid-glass zen-tab-pill" id="tabPill">
+        <div class="zen-tab-indicator" id="tabIndicator"></div>
+        <button class="zen-tab-btn active" data-tab="home">Home</button>
+        <button class="zen-tab-btn" data-tab="library">Offline</button>
+      </div>
+      <button class="zen-liquid-glass zen-search-circle" id="searchCircleBtn" aria-label="Search">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Full-Screen Player Sheet -->
+  <section class="zen-player-sheet" id="playerSheet" aria-label="Now Playing">
+    <div class="zen-sheet-grabber" id="closeSheetBtn"></div>
+    <div class="zen-player-grid">
+      <div>
+        <img class="zen-hero-art" id="heroArt" alt="" />
+        <div style="max-width:360px;margin:18px auto 0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+            <div style="min-width:0;">
+              <div id="heroTitle" style="font-size:20px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">—</div>
+              <div id="heroArtist" style="font-size:15px;color:var(--zen-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">—</div>
+            </div>
+            <button class="zen-icon-btn" id="offlineSaveBtn" title="Save Offline">↓</button>
+          </div>
+          <input class="zen-scrubber" id="scrubber" type="range" min="0" max="1000" value="0" />
+          <div class="zen-time-row"><span id="curTime">0:00</span><span id="durTime">0:00</span></div>
+          <div class="zen-controls">
+            <button class="zen-icon-btn" id="prevBtn">⏮</button>
+            <button class="zen-play-main" id="playPauseBtn">▶</button>
+            <button class="zen-icon-btn" id="nextBtn">⏭</button>
+          </div>
+        </div>
+      </div>
+      <div class="zen-lyrics-box" id="lyricsBox">
+        <div class="zen-lyric-line active">Play any track to load synced lyrics</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5-Band Web Audio EQ & Speed Modal -->
+  <div class="zen-modal-scrim" id="eqModal">
+    <div class="zen-frost-modal zen-modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:17px;">Audio & Equalizer</strong>
+        <button class="zen-icon-btn" id="closeEqBtn">✕</button>
+      </div>
+      <div class="zen-eq-grid" id="eqBands"></div>
+      <label style="display:flex;justify-content:space-between;font-size:13px;color:var(--zen-text-secondary);">
+        <span>Playback Speed</span><span id="speedVal">1.00x</span>
+      </label>
+      <input id="speedSlider" type="range" min="0.75" max="1.5" step="0.05" value="1" style="width:100%;margin-top:6px;accent-color:#fff;" />
+    </div>
+  </div>
+
+  <audio id="audioEl" crossorigin="anonymous"></audio>
+  <script src="./app.js"></script>
+</body>
+</html>
