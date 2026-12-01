@@ -69,6 +69,7 @@ enum class DiscordPresenceStatus(val value: String, val label: String, val detai
     ONLINE("online", "Online", "Green dot"),
     IDLE("idle", "Idle", "Amber crescent"),
     DND("dnd", "Do not disturb", "Red dash"),
+    INVISIBLE("invisible", "Invisible", "Appear offline"),
 }
 
 enum class DiscordActivityKind(val value: String, val verb: String, val label: String) {
@@ -203,6 +204,14 @@ fun DiscordScreen(
             )
             RowDivider()
             SettingsRow(
+                icon = discordIcon,
+                title = stringResource(R.string.status),
+                value = statusOf(status).label,
+                enabled = connected,
+                onClick = { onOpenDialog(DiscordDialog.STATUS) },
+            )
+            RowDivider()
+            SettingsRow(
                 icon = SfIcons.GraphicEq,
                 title = stringResource(R.string.discord_show_audio_quality),
                 subtitle = stringResource(R.string.discord_show_audio_quality_subtitle),
@@ -306,7 +315,12 @@ private fun DiscordAccountCard(
                         .border(2.5.dp, cardColor, CircleShape)
                         .padding(2.5.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
+                        .background(when (status) {
+                        DiscordPresenceStatus.ONLINE -> androidx.compose.ui.graphics.Color(0xFF23A55A)
+                        DiscordPresenceStatus.IDLE -> androidx.compose.ui.graphics.Color(0xFFF0B232)
+                        DiscordPresenceStatus.DND -> androidx.compose.ui.graphics.Color(0xFFF23F43)
+                        DiscordPresenceStatus.INVISIBLE -> androidx.compose.ui.graphics.Color(0xFF80848E)
+                    }),
                 )
             }
         }
@@ -501,6 +515,7 @@ fun DiscordDialogHost(
                 detail = { it.detail },
                 onSelect = {
                     AppSettings.setDiscordStatus(it.value)
+                    DiscordNative.setStatus(it.value)
                     onDismiss()
                 },
                 onDismiss = onDismiss,
