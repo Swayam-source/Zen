@@ -116,8 +116,8 @@ fun DiscordScreen(
     val savedAppId = remember(token) { DiscordAuthManager.getApplicationId(context) }
     val hasValidAppId = savedAppId.toLongOrNull()?.let { it > 0L } == true
     val oauthAuthorized = remember(token) { DiscordAuthManager.hasOAuthSession(context) }
-    val connected = oauthAuthorized || sdkBinaryReady || token.isNotEmpty()
     val sdkBinaryReady = remember { DiscordNative.isSdkBinaryLoaded() }
+    val connected = oauthAuthorized || sdkBinaryReady || token.isNotEmpty()
     val discordIcon = ImageVector.vectorResource(R.drawable.ic_discord)
     val effectiveAppName = activityName.ifEmpty { DiscordRPC.DEFAULT_APP_NAME }
 
