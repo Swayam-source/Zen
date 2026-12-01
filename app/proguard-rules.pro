@@ -97,3 +97,6 @@
 
 -keep class com.discord.** { *; }
 -dontwarn com.discord.**
+
+-keep class com.music.bitchord.data.discord.DiscordNative { *; }
+-keep class com.discord.** { *; }

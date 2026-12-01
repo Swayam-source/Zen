@@ -41,8 +41,15 @@ object DiscordNative {
 
     fun bindActivity(activity: Activity) {
         if (!nativeOk) return
-        runCatching { com.discord.socialsdk.DiscordSocialSdkInit.setEngineActivity(activity) }
-        initialize(activity.applicationContext)
+        val appCtx = activity.applicationContext
+        runCatching {
+            com.discord.socialsdk.DiscordSocialSdkInit.setEngineActivity(activity)
+            com.discord.org.webrtc.ContextUtils.initialize(appCtx)
+            com.discord.socialsdk.DiscordSocialSdkInit::class.java
+                .getDeclaredMethod("nativeSetContext", Context::class.java)
+                .apply { isAccessible = true }.invoke(null, appCtx)
+        }
+        scope.launch { runCatching { initialize(appCtx) } }
     }
 
     @Synchronized

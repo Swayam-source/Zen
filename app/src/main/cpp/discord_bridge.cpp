@@ -117,6 +117,7 @@ Java_com_music_bitchord_data_discord_DiscordNative_nativeInitialize(
             bridgeClass, "onAuthorizationTokens", "(Ljava/lang/String;Ljava/lang/String;I)V"
         );
         if (authorizationCallback == nullptr || readyCallback == nullptr || profileCallback == nullptr || tokensCallback == nullptr) return JNI_FALSE;
+        if (env->ExceptionCheck()) { env->ExceptionClear(); return JNI_FALSE; }
         client = std::make_unique<discordpp::Client>();
         client->SetApplicationId(applicationId == 0 ? kApplicationId : static_cast<uint64_t>(applicationId));
         client->SetStatusChangedCallback([](discordpp::Client::Status status, discordpp::Client::Error error, int32_t) {

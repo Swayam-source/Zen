@@ -12,7 +12,7 @@ object DiscordAuthManager {
     fun getApplicationId(context: Context): String = DiscordNative.APPLICATION_ID.toString()
     fun saveApplicationId(context: Context, rawAppId: String): Boolean = DiscordNative.initialize(context)
     fun hasOAuthSession(context: Context): Boolean = DiscordNative.hasSavedTokens(context)
-    fun consumeRedirectIntent(context: Context, intent: Intent?) { DiscordNative.initialize(context) }
+    fun consumeRedirectIntent(context: Context, intent: Intent?) {}
     suspend fun syncUserProfile(context: Context, explicitToken: String? = null) { DiscordNative.initialize(context) }
     fun disconnect(context: Context) { DiscordNative.forgetAuthorization(context) }
 
