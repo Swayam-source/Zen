@@ -66,7 +66,7 @@ export default defineConfig({
         }
       : {
           // Chromium pages message the extension directly.
-          externally_connectable: { matches: ["https://*.vercel.app/*", ...matchPatternsFor](SITE_ORIGINS) },
+          externally_connectable: { matches: matchPatternsFor(SITE_ORIGINS) },
           // Pins the unpacked extension's id so the page can address it
           // (scripts/gen-dev-key.mjs). The Web Store assigns its own id and
           // refuses a `key`, so store builds leave it out.
