@@ -1,22 +1,30 @@
-import { Check, Copy, ExternalLink, Play, RefreshCw, Sparkles, Trash2, UserPlus, Users } from 'lucide-react';
+import { Check, Clock, Copy, ExternalLink, Play, RefreshCw, Sparkles, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { PageHeader } from '@/components/PageHeader';
 import { playList } from '@/components/music/play';
 import { ANDROID_APP_ID } from '@/data/blend/androidAppId';
 import {
   buildBlendAppUrl,
+  buildBlendRoomUrl,
   buildBlendWebUrl,
   buildMyBlendProfile,
+  createBlendRoomOnServer,
   deleteSavedBlend,
   getSavedDisplayName,
+  joinBlendRoomOnServer,
+  loadPendingBlends,
   loadSavedBlends,
   mixBlendProfiles,
   parseBlendInput,
+  pollBlendRoomOnServer,
+  refreshBlendRoomOnServer,
+  removePendingBlend,
   setSavedDisplayName,
   toZenTrack,
   upsertSavedBlend,
-  type BlendPayloadV1,
+  type ParsedBlendInput,
+  type PendingBlend,
   type SavedBlend,
 } from '@/data/blend/blendEngine';
 import { useSignedIn } from '@/data/music/queries';
@@ -35,10 +43,12 @@ const isAndroidBrowser = typeof navigator !== 'undefined' && /Android/i.test(nav
 export default function BlendPage() {
   const signedIn = useSignedIn();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
   const [displayName, setDisplayName] = useState(() => getSavedDisplayName());
   const [blends, setBlends] = useState<SavedBlend[]>(() => loadSavedBlends());
+  const [pendingBlends, setPendingBlends] = useState<PendingBlend[]>(() => loadPendingBlends());
   const [activeId, setActiveId] = useState<string | null>(() => loadSavedBlends()[0]?.id ?? null);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [incomingAppUri, setIncomingAppUri] = useState<string | null>(null);
@@ -63,10 +73,25 @@ export default function BlendPage() {
     }
   };
 
-  const applyPayload = async (payload: BlendPayloadV1) => {
+  const applyParsedInput = async (parsed: ParsedBlendInput) => {
     setBusy(true);
     setErrorMsg(null);
     try {
+      if (parsed.type === 'room') {
+        const me = await buildMyBlendProfile(signedIn, displayName);
+        if (me.tracks.length === 0) {
+          setErrorMsg('Play a few songs in Zen or sign in to YouTube Music first so we have tracks to blend.');
+          return;
+        }
+        const joined = await joinBlendRoomOnServer(parsed.code, me);
+        setBlends(loadSavedBlends());
+        setPendingBlends(loadPendingBlends());
+        setActiveId(joined.id);
+        setStatusMsg(`Blended with ${joined.profileA.name} (${joined.matchPercent}% Taste Match)! Synced automatically to both devices.`);
+        return;
+      }
+
+      const payload = parsed.payload;
       if (payload.kind === 'merged' && payload.b) {
         const merged = mixBlendProfiles(payload.a, payload.b, payload.blendId);
         const updated = upsertSavedBlend(merged);
@@ -93,42 +118,92 @@ export default function BlendPage() {
         b: me,
       });
       setInviteLink(syncBackUrl);
-      setStatusMsg(
-        `Blended with ${payload.a.name} (${mixed.matchPercent}% Taste Match)! Send the sync-back link below so they get this exact mix too.`,
-      );
+      setStatusMsg(`Blended with ${payload.a.name} (${mixed.matchPercent}% Taste Match)!`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to join Blend.');
     } finally {
       setBusy(false);
     }
   };
 
+  // Handle incoming ?code=XXXXXX or #payload links
   useEffect(() => {
+    const queryCode = searchParams.get('code');
+    if (queryCode && /^[A-Za-z0-9]{6}$/.test(queryCode.trim())) {
+      const code = queryCode.trim().toUpperCase();
+      setIncomingAppUri(`zen://blend?code=${code}`);
+      void applyParsedInput({ type: 'room', code }).finally(() => {
+        navigate('/blend', { replace: true });
+        if (isAndroidBrowser) {
+          const guardKey = `zen:blend:handoff:${code}`;
+          try {
+            if (!sessionStorage.getItem(guardKey)) {
+              sessionStorage.setItem(guardKey, '1');
+              const fallback = encodeURIComponent(`${window.location.origin}/blend`);
+              window.location.href = `intent://blend?code=${code}#Intent;scheme=zen;package=${ANDROID_APP_ID};S.browser_fallback_url=${fallback};end`;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      });
+      return;
+    }
+
     if (!location.hash || location.hash.length < 10) return;
     const rawToken = location.hash.slice(1);
-    const payload = parseBlendInput(rawToken);
-    if (!payload) return;
+    const parsed = parseBlendInput(rawToken);
+    if (!parsed) return;
 
-    const appUri = buildBlendAppUrl(payload);
-    setIncomingAppUri(appUri);
-
-    void applyPayload(payload).finally(() => {
+    if (parsed.type === 'payload') {
+      setIncomingAppUri(buildBlendAppUrl(parsed.payload));
+    }
+    void applyParsedInput(parsed).finally(() => {
       navigate('/blend', { replace: true });
-
-      // On Android browsers, hand off to the native Zen app if installed (with safe fallback to /blend)
-      if (isAndroidBrowser) {
-        const guardKey = `zen:blend:handoff:${rawToken.slice(0, 24)}`;
-        try {
-          if (!sessionStorage.getItem(guardKey)) {
-            sessionStorage.setItem(guardKey, '1');
-            const fallback = encodeURIComponent(`${window.location.origin}/blend`);
-            window.location.href = `intent://blend#${rawToken}#Intent;scheme=zen;package=${ANDROID_APP_ID};S.browser_fallback_url=${fallback};end`;
-          }
-        } catch {
-          // ignore
-        }
-      }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.hash]);
+  }, [searchParams, location.hash]);
+
+  // Poll pending rooms automatically so creator gets the Blend as soon as someone joins
+  useEffect(() => {
+    if (pendingBlends.length === 0) return;
+    let cancelled = false;
+
+    const checkRooms = async () => {
+      for (const p of pendingBlends) {
+        if (cancelled) return;
+        const resolved = await pollBlendRoomOnServer(p.code);
+        if (resolved && !cancelled) {
+          setBlends(loadSavedBlends());
+          setPendingBlends(loadPendingBlends());
+          setActiveId(resolved.id);
+          setStatusMsg(`${resolved.profileB.name} joined your Blend (${resolved.matchPercent}% Taste Match)!`);
+        }
+      }
+    };
+
+    void checkRooms();
+    const id = window.setInterval(() => void checkRooms(), 3500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [pendingBlends]);
+
+  // Also check if active room-backed Blend was refreshed by the other user
+  useEffect(() => {
+    const code = activeBlend?.roomCode;
+    if (!code) return;
+    let cancelled = false;
+    void pollBlendRoomOnServer(code).then((latest) => {
+      if (latest && !cancelled && latest.tracks.length !== activeBlend.tracks.length) {
+        setBlends(loadSavedBlends());
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBlend?.id, activeBlend?.roomCode, activeBlend?.tracks.length]);
 
   const handleCreateInvite = async () => {
     setBusy(true);
@@ -140,16 +215,26 @@ export default function BlendPage() {
         setErrorMsg('Play a few tracks in Zen or sign in to YouTube Music first to build your taste snapshot.');
         return;
       }
-      const payload: BlendPayloadV1 = {
+
+      const pending = await createBlendRoomOnServer(me);
+      if (pending) {
+        setPendingBlends(loadPendingBlends());
+        setInviteLink(pending.shareUrl);
+        await copyText(pending.shareUrl, 'invite');
+        setStatusMsg(`Blend room ${pending.code} created and link copied! Your playlist will appear here automatically once they join.`);
+        return;
+      }
+
+      // Offline fallback if server is unreachable
+      const webUrl = buildBlendWebUrl({
         v: 1,
         kind: 'invite',
         blendId: `blend_${Date.now().toString(36)}`,
         a: me,
-      };
-      const webUrl = buildBlendWebUrl(payload);
+      });
       setInviteLink(webUrl);
       await copyText(webUrl, 'invite');
-      setStatusMsg(`Invite link created using ${me.tracks.length} of your top tracks and copied to clipboard.`);
+      setStatusMsg('Offline Blend link created and copied to clipboard.');
     } finally {
       setBusy(false);
     }
@@ -160,11 +245,11 @@ export default function BlendPage() {
     setErrorMsg(null);
     const parsed = parseBlendInput(joinInput);
     if (!parsed) {
-      setErrorMsg('Invalid Blend invite link. Paste a Zen Blend link from Web or Android.');
+      setErrorMsg('Invalid Blend code or link. Enter a 6-character code or paste a Zen Blend URL.');
       return;
     }
     setJoinInput('');
-    await applyPayload(parsed);
+    await applyParsedInput(parsed);
   };
 
   const handleRefreshBlend = async (blend: SavedBlend) => {
@@ -173,12 +258,24 @@ export default function BlendPage() {
     try {
       const me = await buildMyBlendProfile(signedIn, displayName);
       if (me.tracks.length === 0) return;
+
+      if (blend.roomCode) {
+        const synced = await refreshBlendRoomOnServer(blend.roomCode, me);
+        if (synced) {
+          setBlends(loadSavedBlends());
+          setStatusMsg(`Synced & refreshed ${synced.title} (${synced.matchPercent}% Taste Match).`);
+          return;
+        }
+      }
+
       const isA = blend.profileA.id === me.id;
-      const nextA = isA ? me : blend.profileA;
-      const nextB = isA ? blend.profileB : me;
-      const refreshed = mixBlendProfiles(nextA, nextB, blend.id);
-      const updated = upsertSavedBlend(refreshed);
-      setBlends(updated);
+      const refreshed = mixBlendProfiles(
+        isA ? me : blend.profileA,
+        isA ? blend.profileB : me,
+        blend.id,
+        blend.roomCode,
+      );
+      setBlends(upsertSavedBlend(refreshed));
       setStatusMsg(`Refreshed ${refreshed.title} (${refreshed.matchPercent}% Taste Match).`);
     } finally {
       setBusy(false);
@@ -191,16 +288,18 @@ export default function BlendPage() {
     playList(tracks, startIndex, { source: { title: `Blend • ${blend.title}`, type: 'other' } });
   };
 
-  const handleCopyMergedLink = async (blend: SavedBlend) => {
-    const url = buildBlendWebUrl({
-      v: 1,
-      kind: 'merged',
-      blendId: blend.id,
-      a: blend.profileA,
-      b: blend.profileB,
-    });
+  const handleCopyShareLink = async (blend: SavedBlend) => {
+    const url = blend.roomCode
+      ? buildBlendRoomUrl(blend.roomCode)
+      : buildBlendWebUrl({
+          v: 1,
+          kind: 'merged',
+          blendId: blend.id,
+          a: blend.profileA,
+          b: blend.profileB,
+        });
     await copyText(url, 'merged');
-    setStatusMsg('Copied synced Blend link — opens in the Zen app on Android or in browser on PC.');
+    setStatusMsg('Copied Blend link — opens in the Zen app on Android or in browser on PC.');
   };
 
   const handleDeleteBlend = (id: string) => {
@@ -209,11 +308,15 @@ export default function BlendPage() {
     if (activeId === id) setActiveId(next[0]?.id ?? null);
   };
 
+  const handleCancelPending = (code: string) => {
+    setPendingBlends(removePendingBlend(code));
+  };
+
   return (
     <div className={settingsUi.centered}>
       <PageHeader title="Blend" />
       <p className="mx-4 mb-4 type-body-tall text-secondary">
-        Combine your music taste with a friend across Web and Android into a shared playlist updated from your top tracks and artists.
+        Combine your music taste with a friend across Web and Android into a shared playlist that syncs automatically.
       </p>
 
       {isAndroidBrowser && incomingAppUri && (
@@ -243,7 +346,7 @@ export default function BlendPage() {
           </div>
           <button type="button" onClick={() => void handleCreateInvite()} disabled={busy} className={primaryBtn}>
             <UserPlus className="size-4" />
-            <span>{busy ? 'Building…' : 'Create Invite Link'}</span>
+            <span>{busy ? 'Creating…' : 'Create Invite Link'}</span>
           </button>
         </div>
 
@@ -265,7 +368,7 @@ export default function BlendPage() {
             type="text"
             value={joinInput}
             onChange={(e) => setJoinInput(e.target.value)}
-            placeholder="Paste a Blend invite or sync link from a friend…"
+            placeholder="Enter 6-letter Blend code or paste invite link…"
             className={inputBox}
           />
           <button type="submit" disabled={busy || !joinInput.trim()} className={secondaryBtn}>
@@ -277,6 +380,42 @@ export default function BlendPage() {
         {statusMsg && <p className="mt-2.5 type-callout text-primary">{statusMsg}</p>}
         {errorMsg && <p className="mt-2.5 type-callout text-red">{errorMsg}</p>}
       </div>
+
+      {/* Pending Invites Waiting for a Friend */}
+      {pendingBlends.map((p) => (
+        <div key={p.code} className={`${card} flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border border-white/10`}>
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="size-10 rounded-full bg-white/10 grid place-items-center flex-none">
+              <Clock className="size-4 text-primary animate-pulse" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <p className="type-body-emphasized text-primary">Waiting for friend to join…</p>
+                <span className="rounded-pill bg-white/15 px-2.5 py-0.5 type-caption-emphasized font-mono text-primary">
+                  {p.code}
+                </span>
+              </div>
+              <p className="truncate type-caption text-secondary">
+                Share the link — your Blend will appear here automatically when they open it.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-none">
+            <button type="button" onClick={() => void copyText(p.shareUrl, `pending_${p.code}`)} className={secondaryBtn}>
+              {copiedKey === `pending_${p.code}` ? <Check className="size-3.5 text-key" /> : <Copy className="size-3.5" />}
+              <span>{copiedKey === `pending_${p.code}` ? 'Copied' : 'Copy Link'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCancelPending(p.code)}
+              title="Dismiss"
+              className={secondaryBtn}
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        </div>
+      ))}
 
       {blends.length > 1 && (
         <div className="mx-4 mb-4 flex flex-wrap gap-2">
@@ -331,15 +470,15 @@ export default function BlendPage() {
                 <Play className="size-4 fill-current" />
                 <span>Play</span>
               </button>
-              <button type="button" onClick={() => void handleCopyMergedLink(activeBlend)} className={secondaryBtn}>
+              <button type="button" onClick={() => void handleCopyShareLink(activeBlend)} className={secondaryBtn}>
                 {copiedKey === 'merged' ? <Check className="size-4 text-key" /> : <Copy className="size-4" />}
-                <span>{copiedKey === 'merged' ? 'Copied' : 'Sync Link'}</span>
+                <span>{copiedKey === 'merged' ? 'Copied' : 'Share Link'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => void handleRefreshBlend(activeBlend)}
                 disabled={busy}
-                title="Refresh with your latest plays"
+                title="Sync & refresh with your latest plays"
                 className={secondaryBtn}
               >
                 <RefreshCw className={`size-4 ${busy ? 'animate-spin' : ''}`} />
@@ -401,13 +540,15 @@ export default function BlendPage() {
           </ul>
         </div>
       ) : (
-        <div className={`${card} text-center py-8`}>
-          <Users className="size-8 mx-auto mb-2 text-secondary" />
-          <p className="type-body-emphasized text-primary">No Blends yet</p>
-          <p className="mt-1 type-callout text-secondary">
-            Create an invite link above and send it to a friend on Web or Android, or paste their link to generate your shared mix.
-          </p>
-        </div>
+        pendingBlends.length === 0 && (
+          <div className={`${card} text-center py-8`}>
+            <Users className="size-8 mx-auto mb-2 text-secondary" />
+            <p className="type-body-emphasized text-primary">No Blends yet</p>
+            <p className="mt-1 type-callout text-secondary">
+              Create an invite link above and send it to a friend on Web or Android — your shared playlist will appear here automatically once they join.
+            </p>
+          </div>
+        )
       )}
     </div>
   );

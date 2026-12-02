@@ -135,7 +135,7 @@ import com.music.bitchord.auth.YtMusicLoginScreen
 import com.music.bitchord.data.AppUpdateChecker
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.blend.BlendInviteLink
-import com.music.bitchord.data.blend.BlendPayloadV1
+import com.music.bitchord.data.blend.ParsedBlendInput
 import com.music.bitchord.data.listentogether.JamInviteLink
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.listentogether.partyQueueIndexOf
@@ -998,7 +998,7 @@ private fun BitChordApp(
     val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
     val incomingJamInvite by JamInviteLink.pending.collectAsStateWithLifecycle()
     val incomingBlendInvite by BlendInviteLink.pending.collectAsStateWithLifecycle()
-    var activeBlendPayload by remember { mutableStateOf<BlendPayloadV1?>(null) }
+    var activeBlendPayload by remember { mutableStateOf<ParsedBlendInput?>(null) }
 
     LaunchedEffect(incomingBlendInvite) {
         val payload = incomingBlendInvite ?: return@LaunchedEffect

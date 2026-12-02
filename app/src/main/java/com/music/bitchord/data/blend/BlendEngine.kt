@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Base64
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.spotify.LocalPlaylistStore
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.data.stats.ReplayPeriod
@@ -14,8 +15,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
@@ -74,6 +78,7 @@ data class BlendedTrack(
 
 data class SavedBlend(
     val id: String,
+    val roomCode: String? = null,
     val title: String,
     val profileA: BlendProfile,
     val profileB: BlendProfile,
@@ -81,6 +86,13 @@ data class SavedBlend(
     val sharedArtists: List<String>,
     val tracks: List<BlendedTrack>,
     val updatedAt: Long,
+)
+
+data class PendingBlend(
+    val code: String,
+    val shareUrl: String,
+    val profileA: BlendProfile,
+    val createdAt: Long,
 )
 
 data class BlendPayloadV1(
@@ -91,12 +103,17 @@ data class BlendPayloadV1(
     val b: BlendProfile? = null,
 )
 
-/** Relays incoming `zen://blend#...`, `https://.../blend#...`, or shared Blend links to Compose. */
+sealed interface ParsedBlendInput {
+    data class Room(val code: String) : ParsedBlendInput
+    data class Payload(val payload: BlendPayloadV1) : ParsedBlendInput
+}
+
+/** Relays incoming `zen://blend`, `https://.../blend`, or shared Blend links to Compose. */
 object BlendInviteLink {
     private const val EXTRA_CONSUMED = "bitchord.blendInviteConsumed"
 
-    private val _pending = MutableStateFlow<BlendPayloadV1?>(null)
-    val pending: StateFlow<BlendPayloadV1?> = _pending.asStateFlow()
+    private val _pending = MutableStateFlow<ParsedBlendInput?>(null)
+    val pending: StateFlow<ParsedBlendInput?> = _pending.asStateFlow()
 
     fun consume(intent: Intent?): Boolean {
         if (intent == null || intent.getBooleanExtra(EXTRA_CONSUMED, false)) return false
@@ -105,9 +122,9 @@ object BlendInviteLink {
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
             else -> null
         }
-        val payload = BlendEngine.parseInput(candidate) ?: return false
+        val parsed = BlendEngine.parseInput(candidate) ?: return false
         intent.putExtra(EXTRA_CONSUMED, true)
-        _pending.value = payload
+        _pending.value = parsed
         return true
     }
 
@@ -119,30 +136,51 @@ object BlendInviteLink {
 object BlendEngine {
     private const val PREF_NAME = "zen_blend_store_v1"
     private const val KEY_SAVED = "saved_blends_json"
+    private const val KEY_PENDING = "pending_blends_json"
     private const val KEY_USER_ID = "user_id"
     private const val KEY_DISPLAY_NAME = "display_name"
     private const val WEB_ORIGIN = "https://zen-web-umber.vercel.app"
+    private const val DEFAULT_BACKEND = "https://bitchord.kushagrasingh.in"
 
     private val _blends = MutableStateFlow<List<SavedBlend>>(emptyList())
     val blends: StateFlow<List<SavedBlend>> = _blends.asStateFlow()
+
+    private val _pendingBlends = MutableStateFlow<List<PendingBlend>>(emptyList())
+    val pendingBlends: StateFlow<List<PendingBlend>> = _pendingBlends.asStateFlow()
 
     private var loaded = false
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
+    private fun backendBaseUrl(): String {
+        val custom = runCatching { AppSettings.partyServerUrl.value.trim() }.getOrNull().orEmpty()
+        return custom.ifBlank { DEFAULT_BACKEND }.trimEnd('/')
+    }
+
     fun ensureLoaded(context: Context) {
         if (loaded) return
         loaded = true
-        val raw = prefs(context).getString(KEY_SAVED, null) ?: return
-        runCatching {
-            val arr = JSONArray(raw)
-            val list = buildList {
-                for (i in 0 until arr.length()) {
-                    parseSavedBlend(arr.getJSONObject(i))?.let(::add)
+        val p = prefs(context)
+        p.getString(KEY_SAVED, null)?.let { raw ->
+            runCatching {
+                val arr = JSONArray(raw)
+                _blends.value = buildList {
+                    for (i in 0 until arr.length()) {
+                        parseSavedBlend(arr.getJSONObject(i))?.let(::add)
+                    }
                 }
             }
-            _blends.value = list
+        }
+        p.getString(KEY_PENDING, null)?.let { raw ->
+            runCatching {
+                val arr = JSONArray(raw)
+                _pendingBlends.value = buildList {
+                    for (i in 0 until arr.length()) {
+                        parsePendingBlend(arr.getJSONObject(i))?.let(::add)
+                    }
+                }
+            }
         }
     }
 
@@ -188,7 +226,6 @@ object BlendEngine {
                 }
             }
 
-            // 1. Primary source: ListeningStats (All time + This month boost)
             runCatching { ListeningStats.summary(ReplayPeriod.ALL_TIME) }.getOrNull()?.let { allTime ->
                 allTime.songs.take(30).forEachIndexed { idx, ranked ->
                     val w = max(2, 12 - idx / 3) + min(6, ranked.plays)
@@ -201,7 +238,6 @@ object BlendEngine {
                 }
             }
 
-            // 2. Fallback / supplement: Local saved playlists
             if (trackWeights.size < 10) {
                 LocalPlaylistStore.playlists.value.flatMap { it.songs }.take(30).forEach { song ->
                     addSong(song, 2)
@@ -235,7 +271,128 @@ object BlendEngine {
             )
         }
 
-    fun mixProfiles(a: BlendProfile, b: BlendProfile, blendId: String? = null): SavedBlend {
+    // ── Backend Room Sync ────────────────────────────────────────────────────
+
+    suspend fun createRoomOnServer(context: Context, profile: BlendProfile): PendingBlend? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject().put("profile", profileToJson(profile)).toString()
+                val (code, respText) = httpPost("${backendBaseUrl()}/api/blends", body)
+                if (code !in 200..299) return@runCatching null
+                val obj = JSONObject(respText)
+                val roomCode = obj.optString("code", "").trim().uppercase(Locale.US)
+                if (roomCode.length != 6) return@runCatching null
+                val pending = PendingBlend(
+                    code = roomCode,
+                    shareUrl = buildRoomUrl(roomCode),
+                    profileA = profile,
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                )
+                upsertPending(context, pending)
+                pending
+            }.getOrNull()
+        }
+
+    suspend fun joinRoomOnServer(context: Context, code: String, profile: BlendProfile): Result<SavedBlend> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val clean = code.trim().uppercase(Locale.US)
+                val body = JSONObject().put("profile", profileToJson(profile)).toString()
+                val (status, respText) = httpPost(
+                    "${backendBaseUrl()}/api/blends/${URLEncoder.encode(clean, "UTF-8")}/join",
+                    body,
+                )
+                val obj = runCatching { JSONObject(respText) }.getOrNull() ?: JSONObject()
+                if (status !in 200..299) {
+                    error(obj.optString("message", "Blend room not found or expired."))
+                }
+                val a = obj.optJSONObject("profileA")?.let(::parseProfile) ?: error("Invalid Blend room data.")
+                val b = obj.optJSONObject("profileB")?.let(::parseProfile) ?: error("Could not merge Blend room.")
+                val mixed = mixProfiles(a, b, blendId = "room_$clean", roomCode = clean)
+                upsertBlend(context, mixed)
+                removePending(context, clean)
+                mixed
+            }
+        }
+
+    suspend fun pollRoomOnServer(context: Context, code: String): SavedBlend? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val clean = code.trim().uppercase(Locale.US)
+                val (status, respText) = httpGet(
+                    "${backendBaseUrl()}/api/blends/${URLEncoder.encode(clean, "UTF-8")}",
+                )
+                if (status !in 200..299) return@runCatching null
+                val obj = JSONObject(respText)
+                if (obj.optString("status") != "ready") return@runCatching null
+                val a = obj.optJSONObject("profileA")?.let(::parseProfile) ?: return@runCatching null
+                val b = obj.optJSONObject("profileB")?.let(::parseProfile) ?: return@runCatching null
+                val mixed = mixProfiles(a, b, blendId = "room_$clean", roomCode = clean)
+                upsertBlend(context, mixed)
+                removePending(context, clean)
+                mixed
+            }.getOrNull()
+        }
+
+    suspend fun refreshRoomOnServer(context: Context, code: String, profile: BlendProfile): SavedBlend? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val clean = code.trim().uppercase(Locale.US)
+                val body = JSONObject().put("profile", profileToJson(profile)).toString()
+                val (status, respText) = httpPost(
+                    "${backendBaseUrl()}/api/blends/${URLEncoder.encode(clean, "UTF-8")}/refresh",
+                    body,
+                )
+                if (status !in 200..299) return@runCatching null
+                val obj = JSONObject(respText)
+                val a = obj.optJSONObject("profileA")?.let(::parseProfile) ?: return@runCatching null
+                val b = obj.optJSONObject("profileB")?.let(::parseProfile) ?: return@runCatching null
+                val mixed = mixProfiles(a, b, blendId = "room_$clean", roomCode = clean)
+                upsertBlend(context, mixed)
+                mixed
+            }.getOrNull()
+        }
+
+    private fun httpGet(urlStr: String): Pair<Int, String> {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            setRequestProperty("Accept", "application/json")
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+            code to text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun httpPost(urlStr: String, jsonBody: String): Pair<Int, String> {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        return try {
+            conn.outputStream.use { it.write(jsonBody.toByteArray(StandardCharsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+            code to text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // ── Deterministic Mixer & Storage ────────────────────────────────────────
+
+    fun mixProfiles(a: BlendProfile, b: BlendProfile, blendId: String? = null, roomCode: String? = null): SavedBlend {
         val bTrackIds = b.tracks.mapTo(HashSet()) { it.videoId }
         val aTrackIds = a.tracks.mapTo(HashSet()) { it.videoId }
 
@@ -292,9 +449,12 @@ object BlendEngine {
         val rawScore = 42 + (trackRatio * 34.0 + artistRatio * 23.0).roundToInt()
         val matchPercent = rawScore.coerceIn(38, 99)
 
-        val resolvedId = blendId ?: "blend_" + listOf(a.id, b.id).sorted().joinToString("_")
+        val resolvedId = blendId
+            ?: roomCode?.let { "room_$it" }
+            ?: ("blend_" + listOf(a.id, b.id).sorted().joinToString("_"))
         return SavedBlend(
             id = resolvedId,
+            roomCode = roomCode,
             title = "${a.name} + ${b.name}",
             profileA = a,
             profileB = b,
@@ -319,11 +479,26 @@ object BlendEngine {
         persistBlends(context, next)
     }
 
+    fun upsertPending(context: Context, pending: PendingBlend) {
+        ensureLoaded(context)
+        val next = (listOf(pending) + _pendingBlends.value.filterNot { it.code == pending.code }).take(10)
+        _pendingBlends.value = next
+        persistPending(context, next)
+    }
+
+    fun removePending(context: Context, code: String) {
+        ensureLoaded(context)
+        val clean = code.trim().uppercase(Locale.US)
+        val next = _pendingBlends.value.filterNot { it.code == clean }
+        _pendingBlends.value = next
+        persistPending(context, next)
+    }
+
+    fun buildRoomUrl(code: String): String =
+        "$WEB_ORIGIN/blend?code=${code.trim().uppercase(Locale.US)}"
+
     fun buildWebUrl(payload: BlendPayloadV1): String =
         "$WEB_ORIGIN/blend#${encodePayload(payload)}"
-
-    fun buildAppUrl(payload: BlendPayloadV1): String =
-        "zen://blend#${encodePayload(payload)}"
 
     fun encodePayload(payload: BlendPayloadV1): String {
         val compact = payload.copy(
@@ -349,36 +524,71 @@ object BlendEngine {
         BlendPayloadV1(v = 1, kind = kind, blendId = blendId, a = a, b = b)
     }.getOrNull()
 
-    fun parseInput(raw: String?): BlendPayloadV1? {
+    fun parseInput(raw: String?): ParsedBlendInput? {
         val text = raw?.trim().orEmpty()
         if (text.isBlank()) return null
 
-        // Extract first URL if shared inside a message
+        if (Regex("^[A-Za-z0-9]{6}$").matches(text)) {
+            return ParsedBlendInput.Room(text.uppercase(Locale.US))
+        }
+
         val urlToken = Regex("""(?:https?://|zen://)\S+""").find(text)?.value ?: text
         val hashIdx = urlToken.indexOf('#')
         if (hashIdx != -1) {
-            decodePayload(urlToken.substring(hashIdx + 1))?.let { return it }
+            decodePayload(urlToken.substring(hashIdx + 1))?.let { return ParsedBlendInput.Payload(it) }
         }
         runCatching {
             val uri = URI(urlToken)
+            val pathMatch = Regex("""/blend/([A-Za-z0-9]{6})$""").find(uri.path.orEmpty())
+            if (pathMatch != null) {
+                return ParsedBlendInput.Room(pathMatch.groupValues[1].uppercase(Locale.US))
+            }
             val query = uri.rawQuery.orEmpty()
             for (pair in query.split('&')) {
                 val idx = pair.indexOf('=')
                 if (idx <= 0) continue
                 val k = pair.substring(0, idx)
+                val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                if (k == "code" && Regex("^[A-Za-z0-9]{6}$").matches(v.trim())) {
+                    return ParsedBlendInput.Room(v.trim().uppercase(Locale.US))
+                }
                 if (k == "data" || k == "b") {
-                    val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
-                    decodePayload(v)?.let { return it }
+                    decodePayload(v)?.let { return ParsedBlendInput.Payload(it) }
                 }
             }
         }
-        return decodePayload(urlToken)
+        return decodePayload(urlToken)?.let { ParsedBlendInput.Payload(it) }
     }
 
     private fun persistBlends(context: Context, list: List<SavedBlend>) {
         val arr = JSONArray()
         list.forEach { arr.put(savedBlendToJson(it)) }
         prefs(context).edit().putString(KEY_SAVED, arr.toString()).apply()
+    }
+
+    private fun persistPending(context: Context, list: List<PendingBlend>) {
+        val arr = JSONArray()
+        list.forEach { p ->
+            arr.put(JSONObject().apply {
+                put("code", p.code)
+                put("shareUrl", p.shareUrl)
+                put("profileA", profileToJson(p.profileA))
+                put("createdAt", p.createdAt)
+            })
+        }
+        prefs(context).edit().putString(KEY_PENDING, arr.toString()).apply()
+    }
+
+    private fun parsePendingBlend(obj: JSONObject): PendingBlend? {
+        val code = obj.optString("code", "").takeIf { it.length == 6 } ?: return null
+        val url = obj.optString("shareUrl", "").ifBlank { buildRoomUrl(code) }
+        val a = obj.optJSONObject("profileA")?.let(::parseProfile) ?: return null
+        return PendingBlend(
+            code = code,
+            shareUrl = url,
+            profileA = a,
+            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+        )
     }
 
     private fun payloadToJson(p: BlendPayloadV1): JSONObject = JSONObject().apply {
@@ -458,6 +668,7 @@ object BlendEngine {
 
     private fun savedBlendToJson(b: SavedBlend): JSONObject = JSONObject().apply {
         put("id", b.id)
+        if (!b.roomCode.isNullOrBlank()) put("roomCode", b.roomCode)
         put("title", b.title)
         put("profileA", profileToJson(b.profileA))
         put("profileB", profileToJson(b.profileB))
@@ -480,6 +691,7 @@ object BlendEngine {
 
     private fun parseSavedBlend(obj: JSONObject): SavedBlend? {
         val id = obj.optString("id", "").takeIf { it.isNotBlank() } ?: return null
+        val roomCode = obj.optString("roomCode", "").takeIf { it.isNotBlank() }
         val title = obj.optString("title", "").takeIf { it.isNotBlank() } ?: return null
         val a = obj.optJSONObject("profileA")?.let(::parseProfile) ?: return null
         val b = obj.optJSONObject("profileB")?.let(::parseProfile) ?: return null
@@ -516,6 +728,7 @@ object BlendEngine {
         }
         return SavedBlend(
             id = id,
+            roomCode = roomCode,
             title = title,
             profileA = a,
             profileB = b,

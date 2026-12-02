@@ -18,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/KabirSinghBhatia/BitChord/backend/blend"
 	"github.com/KabirSinghBhatia/BitChord/backend/clock"
 	"github.com/KabirSinghBhatia/BitChord/backend/codes"
 	"github.com/KabirSinghBhatia/BitChord/backend/config"
@@ -28,7 +29,8 @@ import (
 )
 
 var (
-	store    = party.NewPartyStore()
+	store      = party.NewPartyStore()
+	blendStore = blend.NewStore()
 	hubInst  = hub.NewHub()
 	createLimiter = newIPRateLimiter(time.Minute, config.CreateRatePerMinute, config.RateLimitMaxEntries)
 	presenceTracker = presence.NewTracker(
@@ -62,6 +64,12 @@ func main() {
 	mux.HandleFunc("GET /api/parties/{code}", handleGetParty)
 	mux.HandleFunc("GET /api/parties/{code}/preview", handlePreviewParty)
 	mux.HandleFunc("POST /api/parties/{code}/leave", handleLeaveParty)
+
+	// Cross-platform Blend sync endpoints
+	mux.HandleFunc("POST /api/blends", handleCreateBlend)
+	mux.HandleFunc("GET /api/blends/{code}", handleGetBlend)
+	mux.HandleFunc("POST /api/blends/{code}/join", handleJoinBlend)
+	mux.HandleFunc("POST /api/blends/{code}/refresh", handleRefreshBlend)
 
 	// Open-app counter
 	mux.HandleFunc("POST /api/presence", handlePresence)
@@ -1316,4 +1324,85 @@ func startHeartbeatTicker() {
 			}
 		}
 	}
+}
+
+// Cross-platform Blend Handlers
+
+type blendProfileReq struct {
+	Profile blend.Profile `json:"profile"`
+}
+
+func handleCreateBlend(w http.ResponseWriter, r *http.Request) {
+	if !createLimiter.Allow(clientIP(r)) {
+		jsonError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests; try again shortly.")
+		return
+	}
+	var req blendProfileReq
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	room, err := blendStore.Create(req.Profile)
+	if err != nil {
+		jsonError(w, http.StatusUnprocessableEntity, "invalid_profile", "At least one track is required to create a Blend.")
+		return
+	}
+	jsonResponse(w, http.StatusCreated, room)
+}
+
+func handleGetBlend(w http.ResponseWriter, r *http.Request) {
+	code := codes.Normalise(r.PathValue("code"))
+	if !codes.IsValid(code) {
+		jsonError(w, http.StatusBadRequest, "invalid_code", "Invalid Blend code.")
+		return
+	}
+	room, ok := blendStore.Get(code)
+	if !ok {
+		jsonError(w, http.StatusNotFound, "blend_not_found", "Blend room not found or expired.")
+		return
+	}
+	jsonResponse(w, http.StatusOK, room)
+}
+
+func handleJoinBlend(w http.ResponseWriter, r *http.Request) {
+	code := codes.Normalise(r.PathValue("code"))
+	if !codes.IsValid(code) {
+		jsonError(w, http.StatusBadRequest, "invalid_code", "Invalid Blend code.")
+		return
+	}
+	var req blendProfileReq
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	room, err := blendStore.Join(code, req.Profile)
+	if err != nil {
+		if errors.Is(err, blend.ErrNotFound) {
+			jsonError(w, http.StatusNotFound, "blend_not_found", "Blend room not found or expired.")
+		} else {
+			jsonError(w, http.StatusUnprocessableEntity, "invalid_profile", "At least one track is required to join a Blend.")
+		}
+		return
+	}
+	jsonResponse(w, http.StatusOK, room)
+}
+
+func handleRefreshBlend(w http.ResponseWriter, r *http.Request) {
+	code := codes.Normalise(r.PathValue("code"))
+	if !codes.IsValid(code) {
+		jsonError(w, http.StatusBadRequest, "invalid_code", "Invalid Blend code.")
+		return
+	}
+	var req blendProfileReq
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	room, err := blendStore.Refresh(code, req.Profile)
+	if err != nil {
+		if errors.Is(err, blend.ErrNotFound) {
+			jsonError(w, http.StatusNotFound, "blend_not_found", "Blend room not found or expired.")
+		} else {
+			jsonError(w, http.StatusUnprocessableEntity, "invalid_profile", "At least one track is required to refresh a Blend.")
+		}
+		return
+	}
+	jsonResponse(w, http.StatusOK, room)
 }

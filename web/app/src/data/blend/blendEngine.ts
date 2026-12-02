@@ -1,5 +1,6 @@
 import { fetchLibrary } from '@/data/music/api';
 import type { MusicItem, Track } from '@/data/music/types';
+import { idleServer } from '@/party/listenTogether';
 import { usePlayer } from '@/state/player';
 
 export interface BlendTrackSeed {
@@ -31,6 +32,7 @@ export interface BlendedTrack extends BlendTrackSeed {
 
 export interface SavedBlend {
   id: string;
+  roomCode?: string;
   title: string;
   profileA: BlendProfile;
   profileB: BlendProfile;
@@ -38,6 +40,13 @@ export interface SavedBlend {
   sharedArtists: string[];
   tracks: BlendedTrack[];
   updatedAt: number;
+}
+
+export interface PendingBlend {
+  code: string;
+  shareUrl: string;
+  profileA: BlendProfile;
+  createdAt: number;
 }
 
 export interface BlendPayloadV1 {
@@ -48,7 +57,21 @@ export interface BlendPayloadV1 {
   b?: BlendProfile;
 }
 
+export type ParsedBlendInput =
+  | { type: 'room'; code: string }
+  | { type: 'payload'; payload: BlendPayloadV1 };
+
+interface BlendRoomResponse {
+  code: string;
+  status: 'waiting' | 'ready';
+  profileA: BlendProfile;
+  profileB?: BlendProfile;
+  createdAt: number;
+  updatedAt: number;
+}
+
 const KEY_SAVED = 'zen:blend:saved:v1';
+const KEY_PENDING = 'zen:blend:pending:v1';
 const KEY_PROFILE = 'zen:blend:profile:v1';
 const KEY_PLAYS = 'zen:blend:plays:v1';
 const KEY_USER_ID = 'zen:blend:uid:v1';
@@ -57,6 +80,10 @@ interface LocalPlayEntry {
   track: BlendTrackSeed;
   count: number;
   lastPlayed: number;
+}
+
+function serverBaseUrl(): string {
+  return idleServer().replace(/\/+$/, '');
 }
 
 function getOrCreateUserId(): string {
@@ -263,6 +290,106 @@ export async function buildMyBlendProfile(signedIn: boolean, overrideName?: stri
   return profile;
 }
 
+// ---- Backend Room Sync API ---------------------------------------------------
+
+export function buildBlendRoomUrl(code: string): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://zen-web-umber.vercel.app';
+  return `${origin}/blend?code=${encodeURIComponent(code.toUpperCase())}`;
+}
+
+export async function createBlendRoomOnServer(profile: BlendProfile): Promise<PendingBlend | null> {
+  const base = serverBaseUrl();
+  if (!base) return null;
+  try {
+    const res = await fetch(`${base}/api/blends`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile }),
+    });
+    if (!res.ok) return null;
+    const room = (await res.json()) as BlendRoomResponse;
+    if (!room.code) return null;
+    const pending: PendingBlend = {
+      code: room.code,
+      shareUrl: buildBlendRoomUrl(room.code),
+      profileA: room.profileA ?? profile,
+      createdAt: room.createdAt || Date.now(),
+    };
+    upsertPendingBlend(pending);
+    return pending;
+  } catch {
+    return null;
+  }
+}
+
+export async function joinBlendRoomOnServer(code: string, profile: BlendProfile): Promise<SavedBlend> {
+  const base = serverBaseUrl();
+  if (!base) throw new Error('Blend sync server is not configured.');
+  const clean = code.trim().toUpperCase();
+  const res = await fetch(`${base}/api/blends/${encodeURIComponent(clean)}/join`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { message?: string };
+    throw new Error(err.message || 'Blend room not found or expired.');
+  }
+  const room = (await res.json()) as BlendRoomResponse;
+  if (!room.profileB) {
+    throw new Error('Could not merge Blend room yet.');
+  }
+  const mixed = mixBlendProfiles(room.profileA, room.profileB, `room_${room.code}`, room.code);
+  upsertSavedBlend(mixed);
+  removePendingBlend(room.code);
+  return mixed;
+}
+
+export async function pollBlendRoomOnServer(code: string): Promise<SavedBlend | null> {
+  const base = serverBaseUrl();
+  if (!base) return null;
+  const clean = code.trim().toUpperCase();
+  try {
+    const res = await fetch(`${base}/api/blends/${encodeURIComponent(clean)}`);
+    if (!res.ok) return null;
+    const room = (await res.json()) as BlendRoomResponse;
+    if (room.status === 'ready' && room.profileB) {
+      const mixed = mixBlendProfiles(room.profileA, room.profileB, `room_${room.code}`, room.code);
+      upsertSavedBlend(mixed);
+      removePendingBlend(room.code);
+      return mixed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function refreshBlendRoomOnServer(code: string, profile: BlendProfile): Promise<SavedBlend | null> {
+  const base = serverBaseUrl();
+  if (!base) return null;
+  const clean = code.trim().toUpperCase();
+  try {
+    const res = await fetch(`${base}/api/blends/${encodeURIComponent(clean)}/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile }),
+    });
+    if (!res.ok) return null;
+    const room = (await res.json()) as BlendRoomResponse;
+    if (room.status === 'ready' && room.profileB) {
+      const mixed = mixBlendProfiles(room.profileA, room.profileB, `room_${room.code}`, room.code);
+      upsertSavedBlend(mixed);
+      return mixed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+// ---- Stateless Payload Helpers (Offline Fallback) ----------------------------
+
 export function encodeBlendPayload(payload: BlendPayloadV1): string {
   const compact: BlendPayloadV1 = {
     ...payload,
@@ -319,32 +446,54 @@ export function buildBlendAppUrl(payload: BlendPayloadV1): string {
   return `zen://blend#${encodeBlendPayload(payload)}`;
 }
 
-export function parseBlendInput(input: string): BlendPayloadV1 | null {
+export function parseBlendInput(input: string): ParsedBlendInput | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
+
+  // 1. Bare 6-character Blend room code
+  if (/^[A-Za-z0-9]{6}$/.test(trimmed)) {
+    return { type: 'room', code: trimmed.toUpperCase() };
+  }
+
+  // 2. Hash payload (#eyJ...)
   const hashIdx = trimmed.indexOf('#');
   if (hashIdx !== -1) {
     const fromHash = decodeBlendPayload(trimmed.slice(hashIdx + 1));
-    if (fromHash) return fromHash;
+    if (fromHash) return { type: 'payload', payload: fromHash };
   }
+
+  // 3. URL with ?code=XXXXXX or /blend/XXXXXX
   try {
     const u = new URL(trimmed);
+    const codeParam = u.searchParams.get('code');
+    if (codeParam && /^[A-Za-z0-9]{6}$/.test(codeParam.trim())) {
+      return { type: 'room', code: codeParam.trim().toUpperCase() };
+    }
+    const pathMatch = u.pathname.match(/\/blend\/([A-Za-z0-9]{6})$/);
+    if (pathMatch?.[1]) {
+      return { type: 'room', code: pathMatch[1].toUpperCase() };
+    }
     const q = u.searchParams.get('data') || u.searchParams.get('b');
     if (q) {
       const fromQuery = decodeBlendPayload(q);
-      if (fromQuery) return fromQuery;
+      if (fromQuery) return { type: 'payload', payload: fromQuery };
     }
   } catch {
-    // not a full URL, try raw token
+    // not a full URL
   }
-  return decodeBlendPayload(trimmed);
+
+  const rawPayload = decodeBlendPayload(trimmed);
+  if (rawPayload) return { type: 'payload', payload: rawPayload };
+  return null;
 }
+
+// ---- Deterministic Taste Matcher & Mixer -------------------------------------
 
 function normArtist(name: string): string {
   return (name.split(/[,&•]/)[0] || name).trim().toLowerCase();
 }
 
-export function mixBlendProfiles(a: BlendProfile, b: BlendProfile, blendId?: string): SavedBlend {
+export function mixBlendProfiles(a: BlendProfile, b: BlendProfile, blendId?: string, roomCode?: string): SavedBlend {
   const bTrackIds = new Set(b.tracks.map((t) => t.videoId));
   const aTrackIds = new Set(a.tracks.map((t) => t.videoId));
 
@@ -411,7 +560,8 @@ export function mixBlendProfiles(a: BlendProfile, b: BlendProfile, blendId?: str
   const matchPercent = Math.max(38, Math.min(99, rawScore));
 
   return {
-    id: blendId || `blend_${[a.id, b.id].sort().join('_')}`,
+    id: blendId || (roomCode ? `room_${roomCode}` : `blend_${[a.id, b.id].sort().join('_')}`),
+    ...(roomCode ? { roomCode } : {}),
     title: `${a.name} + ${b.name}`,
     profileA: a,
     profileB: b,
@@ -421,6 +571,8 @@ export function mixBlendProfiles(a: BlendProfile, b: BlendProfile, blendId?: str
     updatedAt: Date.now(),
   };
 }
+
+// ---- Local Persistence -------------------------------------------------------
 
 export function loadSavedBlends(): SavedBlend[] {
   try {
@@ -448,6 +600,39 @@ export function deleteSavedBlend(id: string): SavedBlend[] {
   const next = loadSavedBlends().filter((b) => b.id !== id);
   try {
     localStorage.setItem(KEY_SAVED, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function loadPendingBlends(): PendingBlend[] {
+  try {
+    const raw = localStorage.getItem(KEY_PENDING);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as PendingBlend[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function upsertPendingBlend(pending: PendingBlend): PendingBlend[] {
+  const existing = loadPendingBlends().filter((p) => p.code !== pending.code);
+  const next = [pending, ...existing].slice(0, 10);
+  try {
+    localStorage.setItem(KEY_PENDING, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function removePendingBlend(code: string): PendingBlend[] {
+  const clean = code.trim().toUpperCase();
+  const next = loadPendingBlends().filter((p) => p.code !== clean);
+  try {
+    localStorage.setItem(KEY_PENDING, JSON.stringify(next));
   } catch {
     // ignore
   }

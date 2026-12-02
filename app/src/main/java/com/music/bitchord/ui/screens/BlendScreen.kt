@@ -23,12 +23,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.MusicNote
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,13 +70,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.blend.BlendEngine
 import com.music.bitchord.data.blend.BlendOwner
 import com.music.bitchord.data.blend.BlendPayloadV1
+import com.music.bitchord.data.blend.ParsedBlendInput
 import com.music.bitchord.data.blend.SavedBlend
 import com.music.bitchord.data.model.Song
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
 fun BlendScreen(
-    incomingPayload: BlendPayloadV1?,
+    incomingPayload: ParsedBlendInput?,
     onPayloadHandled: () -> Unit,
     onPlaySongs: (songs: List<Song>, startIndex: Int, title: String) -> Unit,
     contentPadding: PaddingValues = PaddingValues(),
@@ -85,6 +92,7 @@ fun BlendScreen(
     }
 
     val blends by BlendEngine.blends.collectAsStateWithLifecycle()
+    val pendingBlends by BlendEngine.pendingBlends.collectAsStateWithLifecycle()
     var displayName by rememberSaveable { mutableStateOf(BlendEngine.getDisplayName(context)) }
     var selectedBlendId by rememberSaveable { mutableStateOf<String?>(null) }
     var inviteUrl by rememberSaveable { mutableStateOf<String?>(null) }
@@ -112,46 +120,71 @@ fun BlendScreen(
         context.startActivity(Intent.createChooser(send, "Share Zen Blend"))
     }
 
-    suspend fun processPayload(payload: BlendPayloadV1) {
+    suspend fun processParsedInput(parsed: ParsedBlendInput) {
         busy = true
         errorMessage = null
         try {
-            if (payload.kind == "merged" && payload.b != null) {
-                val merged = BlendEngine.mixProfiles(payload.a, payload.b, payload.blendId)
-                BlendEngine.upsertBlend(context, merged)
-                selectedBlendId = merged.id
-                statusMessage = "Synced ${merged.title} (${merged.matchPercent}% Taste Match)."
-                return
+            when (parsed) {
+                is ParsedBlendInput.Room -> {
+                    val me = BlendEngine.buildMyProfile(context, displayName)
+                    if (me.tracks.isEmpty()) {
+                        errorMessage = "Play a few songs first so Zen has listening stats to blend."
+                        return
+                    }
+                    BlendEngine.joinRoomOnServer(context, parsed.code, me)
+                        .onSuccess { joined ->
+                            selectedBlendId = joined.id
+                            statusMessage =
+                                "Blended with ${joined.profileA.name} (${joined.matchPercent}% Taste Match)! Synced automatically."
+                        }
+                        .onFailure { err ->
+                            errorMessage = err.message ?: "Could not join Blend room."
+                        }
+                }
+                is ParsedBlendInput.Payload -> {
+                    val payload = parsed.payload
+                    if (payload.kind == "merged" && payload.b != null) {
+                        val merged = BlendEngine.mixProfiles(payload.a, payload.b, payload.blendId)
+                        BlendEngine.upsertBlend(context, merged)
+                        selectedBlendId = merged.id
+                        statusMessage = "Synced ${merged.title} (${merged.matchPercent}% Taste Match)."
+                        return
+                    }
+                    val me = BlendEngine.buildMyProfile(context, displayName)
+                    if (me.tracks.isEmpty()) {
+                        errorMessage = "Play a few songs first so Zen has listening stats to blend."
+                        return
+                    }
+                    val mixed = BlendEngine.mixProfiles(payload.a, me, payload.blendId)
+                    BlendEngine.upsertBlend(context, mixed)
+                    selectedBlendId = mixed.id
+                    statusMessage = "Blended with ${payload.a.name} (${mixed.matchPercent}% Taste Match)!"
+                }
             }
-            val me = BlendEngine.buildMyProfile(context, displayName)
-            if (me.tracks.isEmpty()) {
-                errorMessage = "Play a few songs first so Zen has listening stats to blend."
-                return
-            }
-            val mixed = BlendEngine.mixProfiles(payload.a, me, payload.blendId)
-            BlendEngine.upsertBlend(context, mixed)
-            selectedBlendId = mixed.id
-            val syncBackUrl = BlendEngine.buildWebUrl(
-                BlendPayloadV1(
-                    v = 1,
-                    kind = "merged",
-                    blendId = mixed.id,
-                    a = payload.a,
-                    b = me,
-                )
-            )
-            inviteUrl = syncBackUrl
-            statusMessage =
-                "Blended with ${payload.a.name} (${mixed.matchPercent}% Taste Match)! Share the sync link below so they get this exact mix too."
         } finally {
             busy = false
         }
     }
 
     LaunchedEffect(incomingPayload) {
-        val payload = incomingPayload ?: return@LaunchedEffect
-        processPayload(payload)
+        val parsed = incomingPayload ?: return@LaunchedEffect
+        processParsedInput(parsed)
         onPayloadHandled()
+    }
+
+    // Automatically poll pending rooms so the creator's phone updates the moment someone joins
+    LaunchedEffect(pendingBlends) {
+        if (pendingBlends.isEmpty()) return@LaunchedEffect
+        while (isActive) {
+            for (pending in pendingBlends) {
+                val resolved = BlendEngine.pollRoomOnServer(context, pending.code)
+                if (resolved != null) {
+                    selectedBlendId = resolved.id
+                    statusMessage = "${resolved.profileB.name} joined your Blend (${resolved.matchPercent}% Taste Match)!"
+                }
+            }
+            delay(3_500L)
+        }
     }
 
     LazyColumn(
@@ -166,7 +199,7 @@ fun BlendScreen(
     ) {
         item {
             Text(
-                text = "Combine your music taste with a friend across Android and Web into a shared playlist.",
+                text = "Combine your music taste with a friend across Android and Web into a shared playlist that syncs automatically.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -211,19 +244,28 @@ fun BlendScreen(
                                             errorMessage = "Play a few songs first to build your taste snapshot."
                                             return@launch
                                         }
-                                        val payload = BlendPayloadV1(
-                                            v = 1,
-                                            kind = "invite",
-                                            blendId = "blend_${System.currentTimeMillis()}",
-                                            a = me,
-                                        )
-                                        val url = BlendEngine.buildWebUrl(payload)
-                                        inviteUrl = url
-                                        statusMessage = "Created invite using ${me.tracks.size} of your top tracks."
-                                        shareText(
-                                            "Join ${me.name}'s Zen Blend",
-                                            "Blend our music taste on Zen (Android or Web): $url",
-                                        )
+                                        val pending = BlendEngine.createRoomOnServer(context, me)
+                                        if (pending != null) {
+                                            inviteUrl = pending.shareUrl
+                                            statusMessage =
+                                                "Blend room ${pending.code} created! Your playlist will appear here automatically once your friend joins."
+                                            shareText(
+                                                "Join ${me.name}'s Zen Blend",
+                                                "Blend our music taste on Zen (code ${pending.code}): ${pending.shareUrl}",
+                                            )
+                                        } else {
+                                            val fallbackUrl = BlendEngine.buildWebUrl(
+                                                BlendPayloadV1(
+                                                    v = 1,
+                                                    kind = "invite",
+                                                    blendId = "blend_${System.currentTimeMillis()}",
+                                                    a = me,
+                                                )
+                                            )
+                                            inviteUrl = fallbackUrl
+                                            statusMessage = "Offline invite link created."
+                                            shareText("Join ${me.name}'s Zen Blend", fallbackUrl)
+                                        }
                                     } finally {
                                         busy = false
                                     }
@@ -234,7 +276,7 @@ fun BlendScreen(
                         ) {
                             Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (busy) "Building…" else "Create & Share Invite")
+                            Text(if (busy) "Creating…" else "Create & Share Invite")
                         }
 
                         if (inviteUrl != null) {
@@ -251,7 +293,7 @@ fun BlendScreen(
                     OutlinedTextField(
                         value = joinInput,
                         onValueChange = { joinInput = it },
-                        label = { Text("Paste Blend Invite or Sync Link") },
+                        label = { Text("Enter 6-letter code or paste Blend link") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -261,10 +303,10 @@ fun BlendScreen(
                         onClick = {
                             val parsed = BlendEngine.parseInput(joinInput)
                             if (parsed == null) {
-                                errorMessage = "Invalid Blend link. Paste a Zen Blend link from Android or Web."
+                                errorMessage = "Invalid Blend code or link."
                             } else {
                                 joinInput = ""
-                                scope.launch { processPayload(parsed) }
+                                scope.launch { processParsedInput(parsed) }
                             }
                         },
                         enabled = !busy && joinInput.isNotBlank(),
@@ -288,6 +330,62 @@ fun BlendScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
+                    }
+                }
+            }
+        }
+
+        // Pending Blends Waiting for Friend to Join
+        items(items = pendingBlends, key = { "pending_${it.code}" }) { pending ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Waiting for friend…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                            ) {
+                                Text(
+                                    text = pending.code,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Updates automatically once they open your link.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { copyToClipboard("Zen Blend Link", pending.shareUrl) }) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Link", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = { BlendEngine.removePending(context, pending.code) }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Dismiss", modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -422,24 +520,25 @@ fun BlendScreen(
 
                             FilledTonalButton(
                                 onClick = {
-                                    val syncUrl = BlendEngine.buildWebUrl(
-                                        BlendPayloadV1(
-                                            v = 1,
-                                            kind = "merged",
-                                            blendId = activeBlend.id,
-                                            a = activeBlend.profileA,
-                                            b = activeBlend.profileB,
+                                    val shareUrl = activeBlend.roomCode?.let { BlendEngine.buildRoomUrl(it) }
+                                        ?: BlendEngine.buildWebUrl(
+                                            BlendPayloadV1(
+                                                v = 1,
+                                                kind = "merged",
+                                                blendId = activeBlend.id,
+                                                a = activeBlend.profileA,
+                                                b = activeBlend.profileB,
+                                            )
                                         )
-                                    )
                                     shareText(
                                         "Zen Blend: ${activeBlend.title}",
-                                        "Open our ${activeBlend.matchPercent}% Taste Match Blend on Zen: $syncUrl",
+                                        "Open our ${activeBlend.matchPercent}% Taste Match Blend on Zen: $shareUrl",
                                     )
                                 },
                             ) {
                                 Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Sync Link")
+                                Text("Share")
                             }
 
                             IconButton(
@@ -449,14 +548,22 @@ fun BlendScreen(
                                         try {
                                             val me = BlendEngine.buildMyProfile(context, displayName)
                                             if (me.tracks.isNotEmpty()) {
-                                                val isA = activeBlend.profileA.id == me.id
-                                                val refreshed = BlendEngine.mixProfiles(
-                                                    a = if (isA) me else activeBlend.profileA,
-                                                    b = if (isA) activeBlend.profileB else me,
-                                                    blendId = activeBlend.id,
-                                                )
-                                                BlendEngine.upsertBlend(context, refreshed)
-                                                statusMessage = "Refreshed (${refreshed.matchPercent}% Taste Match)."
+                                                val synced = activeBlend.roomCode?.let {
+                                                    BlendEngine.refreshRoomOnServer(context, it, me)
+                                                }
+                                                if (synced != null) {
+                                                    statusMessage = "Synced & refreshed (${synced.matchPercent}% Taste Match)."
+                                                } else {
+                                                    val isA = activeBlend.profileA.id == me.id
+                                                    val refreshed = BlendEngine.mixProfiles(
+                                                        a = if (isA) me else activeBlend.profileA,
+                                                        b = if (isA) activeBlend.profileB else me,
+                                                        blendId = activeBlend.id,
+                                                        roomCode = activeBlend.roomCode,
+                                                    )
+                                                    BlendEngine.upsertBlend(context, refreshed)
+                                                    statusMessage = "Refreshed (${refreshed.matchPercent}% Taste Match)."
+                                                }
                                             }
                                         } finally {
                                             busy = false
@@ -558,7 +665,7 @@ fun BlendScreen(
                     }
                 }
             }
-        } else {
+        } else if (pendingBlends.isEmpty()) {
             item {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -583,7 +690,7 @@ fun BlendScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Tap Create & Share Invite above to send a Blend link to a friend on Android or Web.",
+                            text = "Tap Create & Share Invite above — your playlist will appear here automatically once a friend opens your link.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
