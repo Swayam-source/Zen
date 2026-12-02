@@ -10,6 +10,8 @@ export type PlaylistSortKey =
   | 'title-desc'
   | 'artist-asc'
   | 'artist-desc'
+  | 'album-asc'
+  | 'album-desc'
   | 'duration-asc'
   | 'duration-desc';
 
@@ -20,6 +22,8 @@ const SORT_OPTIONS: { key: PlaylistSortKey; label: string }[] = [
   { key: 'title-desc', label: 'Title (Z–A)' },
   { key: 'artist-asc', label: 'Artist (A–Z)' },
   { key: 'artist-desc', label: 'Artist (Z–A)' },
+  { key: 'album-asc', label: 'Album (A–Z)' },
+  { key: 'album-desc', label: 'Album (Z–A)' },
   { key: 'duration-asc', label: 'Duration (Shortest)' },
   { key: 'duration-desc', label: 'Duration (Longest)' },
 ];
@@ -30,6 +34,19 @@ export function sortPlaylistTracks(tracks: Track[], sortKey: PlaylistSortKey): T
   const copy = [...tracks];
   const cmpStr = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
   const leadArtist = (t: Track) => t.artists.map((a) => a.name).join(', ');
+  const albumName = (t: Track) => t.album?.name?.trim() ?? '';
+  const cmpAlbum = (a: Track, b: Track, desc = false) => {
+    const alA = albumName(a);
+    const alB = albumName(b);
+    if (!alA && !alB) return 0;
+    if (!alA) return 1;
+    if (!alB) return -1;
+    return desc ? cmpStr(alB, alA) : cmpStr(alA, alB);
+  };
+  const cmpWithinAlbum = (a: Track, b: Track) => {
+    if (a.index != null && b.index != null && a.index !== b.index) return a.index - b.index;
+    return cmpStr(a.title, b.title);
+  };
 
   switch (sortKey) {
     case 'title-asc':
@@ -37,9 +54,21 @@ export function sortPlaylistTracks(tracks: Track[], sortKey: PlaylistSortKey): T
     case 'title-desc':
       return copy.sort((a, b) => cmpStr(b.title, a.title));
     case 'artist-asc':
-      return copy.sort((a, b) => cmpStr(leadArtist(a), leadArtist(b)) || cmpStr(a.title, b.title));
+      return copy.sort(
+        (a, b) => cmpStr(leadArtist(a), leadArtist(b)) || cmpAlbum(a, b) || cmpWithinAlbum(a, b),
+      );
     case 'artist-desc':
-      return copy.sort((a, b) => cmpStr(leadArtist(b), leadArtist(a)) || cmpStr(a.title, b.title));
+      return copy.sort(
+        (a, b) => cmpStr(leadArtist(b), leadArtist(a)) || cmpAlbum(a, b) || cmpWithinAlbum(a, b),
+      );
+    case 'album-asc':
+      return copy.sort(
+        (a, b) => cmpAlbum(a, b) || cmpStr(leadArtist(a), leadArtist(b)) || cmpWithinAlbum(a, b),
+      );
+    case 'album-desc':
+      return copy.sort(
+        (a, b) => cmpAlbum(a, b, true) || cmpStr(leadArtist(a), leadArtist(b)) || cmpWithinAlbum(a, b),
+      );
     case 'duration-asc':
       return copy.sort((a, b) => (a.durationSec ?? Number.MAX_SAFE_INTEGER) - (b.durationSec ?? Number.MAX_SAFE_INTEGER));
     case 'duration-desc':
