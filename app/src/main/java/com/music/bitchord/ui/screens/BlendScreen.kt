@@ -30,9 +30,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -46,6 +48,8 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -94,6 +98,32 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 private enum class BlendTrackFilter { ALL, SHARED, A, B }
+
+private enum class BlendSortOrder(val label: String) {
+    DEFAULT("Default order"),
+    REVERSED("Reversed order"),
+    TITLE_ASC("Alphabetical (A–Z)"),
+    ARTIST_ASC("Artist (A–Z)"),
+}
+
+private fun sortBlendedTracks(
+    tracks: List<BlendedTrack>,
+    order: BlendSortOrder,
+): List<BlendedTrack> = when (order) {
+    BlendSortOrder.DEFAULT -> tracks
+    BlendSortOrder.REVERSED -> tracks.reversed()
+    BlendSortOrder.TITLE_ASC -> tracks.sortedBy { it.seed.title.lowercase(Locale.ROOT) }
+    BlendSortOrder.ARTIST_ASC -> tracks.sortedWith(
+        compareBy<BlendedTrack>(
+            { it.seed.artist.split(',', '&', '•').firstOrNull()?.trim().orEmpty().lowercase(Locale.ROOT) },
+            {
+                val art = it.seed.artworkUrl?.trim().orEmpty()
+                if (art.isNotBlank() && !art.contains("ytimg.com")) art else ""
+            },
+            { it.seed.title.lowercase(Locale.ROOT) },
+        )
+    )
+}
 
 @Composable
 private fun BlendPlaylistCover(
@@ -181,6 +211,8 @@ fun BlendScreen(
     var showCreatePanel by rememberSaveable { mutableStateOf(false) }
     var openedBlendId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeFilter by remember { mutableStateOf(BlendTrackFilter.ALL) }
+    var sortOrder by remember { mutableStateOf(BlendSortOrder.DEFAULT) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
     var inviteUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var joinInput by rememberSaveable { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -197,16 +229,19 @@ fun BlendScreen(
 
     LaunchedEffect(openedBlend?.id) {
         activeFilter = BlendTrackFilter.ALL
+        sortOrder = BlendSortOrder.DEFAULT
+        sortMenuOpen = false
     }
 
-    val filteredTracks: List<BlendedTrack> = remember(openedBlend, activeFilter) {
+    val filteredTracks: List<BlendedTrack> = remember(openedBlend, activeFilter, sortOrder) {
         val list = openedBlend?.tracks.orEmpty()
-        when (activeFilter) {
+        val filtered = when (activeFilter) {
             BlendTrackFilter.ALL -> list
             BlendTrackFilter.SHARED -> list.filter { it.owner == BlendOwner.BOTH }
             BlendTrackFilter.A -> list.filter { it.owner == BlendOwner.A }
             BlendTrackFilter.B -> list.filter { it.owner == BlendOwner.B }
         }
+        sortBlendedTracks(filtered, sortOrder)
     }
 
     fun copyToClipboard(label: String, text: String) {
@@ -372,6 +407,55 @@ fun BlendScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             ) {
+                                Box {
+                                    IconButton(
+                                        onClick = { sortMenuOpen = true },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.Sort,
+                                            contentDescription = "Sort Playlist",
+                                            tint = primaryText,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = sortMenuOpen,
+                                        onDismissRequest = { sortMenuOpen = false },
+                                        modifier = Modifier.background(Color(0xFF1C1C1E)),
+                                    ) {
+                                        BlendSortOrder.entries.forEach { option ->
+                                            val selected = option == sortOrder
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = option.label,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = primaryText,
+                                                    )
+                                                },
+                                                trailingIcon = if (selected) {
+                                                    {
+                                                        Icon(
+                                                            Icons.Rounded.Check,
+                                                            contentDescription = null,
+                                                            tint = primaryText,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                onClick = {
+                                                    sortOrder = option
+                                                    sortMenuOpen = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+
                                 IconButton(
                                     onClick = {
                                         scope.launch {
