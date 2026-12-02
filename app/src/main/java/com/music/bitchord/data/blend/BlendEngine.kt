@@ -138,8 +138,9 @@ object BlendEngine {
     private const val KEY_PENDING = "pending_blends_json"
     private const val KEY_USER_ID = "user_id"
     private const val KEY_DISPLAY_NAME = "display_name"
+    private const val KEY_SERVER_URL = "blend_server_url"
     private const val WEB_ORIGIN = "https://zen-web-umber.vercel.app"
-    private const val DEFAULT_BACKEND = "https://bitchord.kushagrasingh.in"
+    private const val DEFAULT_BACKEND = "https://zen-listen-together.onrender.com"
 
     private val _blends = MutableStateFlow<List<SavedBlend>>(emptyList())
     val blends: StateFlow<List<SavedBlend>> = _blends.asStateFlow()
@@ -152,10 +153,13 @@ object BlendEngine {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
-    private fun backendBaseUrl(): String {
-        val ctx = appContextRef
-        if (ctx != null) return getServerUrl(ctx)
-        return BuildConfig.LISTEN_TOGETHER_SERVER.trim().trimEnd('/').ifBlank { "https://zen-listen-together.onrender.com" }
+    fun getServerUrl(context: Context): String {
+        val saved = prefs(context).getString(KEY_SERVER_URL, null)?.trim().orEmpty()
+        return saved.ifBlank { DEFAULT_BACKEND }.trimEnd('/')
+    }
+
+    fun setServerUrl(context: Context, url: String) {
+        prefs(context).edit().putString(KEY_SERVER_URL, url.trim().trimEnd('/')).apply()
     }
 
     fun ensureLoaded(context: Context) {
@@ -277,7 +281,7 @@ object BlendEngine {
         withContext(Dispatchers.IO) {
             runCatching {
                 val body = JSONObject().put("profile", profileToJson(profile)).toString()
-                val (code, respText) = httpPost("${backendBaseUrl()}/api/blends", body)
+                val (code, respText) = httpPost("${getServerUrl(context)}/api/blends", body)
                 if (code !in 200..299) return@runCatching null
                 val obj = JSONObject(respText)
                 val roomCode = obj.optString("code", "").trim().uppercase(Locale.US)
@@ -299,7 +303,7 @@ object BlendEngine {
                 val clean = code.trim().uppercase(Locale.US)
                 val body = JSONObject().put("profile", profileToJson(profile)).toString()
                 val (status, respText) = httpPost(
-                    "${backendBaseUrl()}/api/blends/${URLEncoder.encode(clean, "UTF-8")}/join",
+                    "${getServerUrl(context)}/api/blends/${URLEncoder.encode(clean, "UTF-8")}/join",
                     body,
                 )
                 val obj = runCatching { JSONObject(respText) }.getOrNull() ?: JSONObject()
@@ -320,7 +324,7 @@ object BlendEngine {
             runCatching {
                 val clean = code.trim().uppercase(Locale.US)
                 val (status, respText) = httpGet(
-                    "${backendBaseUrl()}/api/blends/${URLEncoder.encode(clean, "UTF-8")}",
+                    "${getServerUrl(context)}/api/blends/${URLEncoder.encode(clean, "UTF-8")}",
                 )
                 if (status !in 200..299) return@runCatching null
                 val obj = JSONObject(respText)
@@ -340,7 +344,7 @@ object BlendEngine {
                 val clean = code.trim().uppercase(Locale.US)
                 val body = JSONObject().put("profile", profileToJson(profile)).toString()
                 val (status, respText) = httpPost(
-                    "${backendBaseUrl()}/api/blends/${URLEncoder.encode(clean, "UTF-8")}/refresh",
+                    "${getServerUrl(context)}/api/blends/${URLEncoder.encode(clean, "UTF-8")}/refresh",
                     body,
                 )
                 if (status !in 200..299) return@runCatching null
