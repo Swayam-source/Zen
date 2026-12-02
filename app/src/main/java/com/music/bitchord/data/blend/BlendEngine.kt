@@ -62,11 +62,14 @@ data class BlendedTrack(
     val seed: BlendTrackSeed,
     val owner: BlendOwner,
 ) {
+    val resolvedArtworkUrl: String
+        get() = BlendEngine.resolveArtworkUrl(seed.artworkUrl, seed.videoId)
+
     fun toSong(): Song = Song(
         videoId = seed.videoId,
         title = seed.title,
         artist = seed.artist,
-        thumbnailUrl = seed.artworkUrl,
+        thumbnailUrl = resolvedArtworkUrl,
         durationText = seed.durationSec?.let { sec ->
             val m = sec / 60
             val s = sec % 60
@@ -150,6 +153,12 @@ object BlendEngine {
 
     private var loaded = false
 
+    fun resolveArtworkUrl(artworkUrl: String?, videoId: String): String {
+        val clean = artworkUrl?.trim()
+        if (!clean.isNullOrBlank() && clean != "null") return clean
+        return "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+    }
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
@@ -213,10 +222,11 @@ object BlendEngine {
             val trackWeights = LinkedHashMap<String, Pair<BlendTrackSeed, Int>>()
             fun addSong(song: Song, weight: Int) {
                 if (song.videoId.isBlank() || song.title.isBlank()) return
+                val resolvedArt = resolveArtworkUrl(song.thumbnailUrl, song.videoId)
                 val existing = trackWeights[song.videoId]
                 if (existing != null) {
                     val mergedSeed = existing.first.copy(
-                        artworkUrl = existing.first.artworkUrl ?: song.thumbnailUrl,
+                        artworkUrl = existing.first.artworkUrl ?: resolvedArt,
                     )
                     trackWeights[song.videoId] = mergedSeed to (existing.second + weight)
                 } else {
@@ -224,7 +234,7 @@ object BlendEngine {
                         videoId = song.videoId,
                         title = song.title,
                         artist = song.artist.ifBlank { "Unknown Artist" },
-                        artworkUrl = song.thumbnailUrl,
+                        artworkUrl = resolvedArt,
                         durationSec = parseDurationSec(song.durationText),
                     ) to weight
                 }

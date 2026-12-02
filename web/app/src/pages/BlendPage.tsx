@@ -1,8 +1,23 @@
-import { Check, Clock, Copy, ExternalLink, Play, RefreshCw, Sparkles, Trash2, UserPlus, Users, X } from 'lucide-react';
+import {
+  Check,
+  Clock,
+  Copy,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  Settings,
+  Share2,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { PageHeader } from '@/components/PageHeader';
-import { playList } from '@/components/music/play';
+import { DetailHeader, detailButton } from '@/components/music/DetailHeader';
+import { playList, shuffleList } from '@/components/music/play';
+import { TrackList } from '@/components/music/TrackList';
 import { ANDROID_APP_ID } from '@/data/blend/androidAppId';
 import {
   buildBlendAppUrl,
@@ -11,6 +26,7 @@ import {
   buildMyBlendProfile,
   createBlendRoomOnServer,
   deleteSavedBlend,
+  getBlendServerUrl,
   getSavedDisplayName,
   joinBlendRoomOnServer,
   loadPendingBlends,
@@ -20,6 +36,8 @@ import {
   pollBlendRoomOnServer,
   refreshBlendRoomOnServer,
   removePendingBlend,
+  resolveBlendArtworkUrl,
+  setBlendServerUrl,
   setSavedDisplayName,
   toZenTrack,
   upsertSavedBlend,
@@ -28,9 +46,12 @@ import {
   type SavedBlend,
 } from '@/data/blend/blendEngine';
 import { useSignedIn } from '@/data/music/queries';
-import { settingsUi } from './settingsStyles';
+import type { HeaderInfo } from '@/data/music/types';
+import { useArtworkColor } from '@/lib/artworkColor';
+import { usePageTint } from '@/lib/usePageTint';
+import { detailFooter } from './pageStyles';
 
-const card = 'mx-4 mb-4 rounded-[12px] bg-quinary p-4';
+const panelCard = 'mx-(--body-gutter) mb-4 rounded-[14px] bg-quinary p-4 border border-white/10';
 const primaryBtn =
   'inline-flex items-center justify-center gap-2 rounded-pill bg-key-bg px-4 py-2 type-body-emphasized text-white transition active:scale-[0.99] disabled:opacity-45';
 const secondaryBtn =
@@ -40,6 +61,18 @@ const inputBox =
 
 const isAndroidBrowser = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
 
+type TrackFilter = 'all' | 'both' | 'a' | 'b';
+
+function formatPlaylistDuration(tracks: SavedBlend['tracks']): string | null {
+  const totalSec = tracks.reduce((sum, t) => sum + (t.durationSec ?? 0), 0);
+  if (totalSec <= 0) return null;
+  const totalMin = Math.round(totalSec / 60);
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  if (hrs > 0) return `${hrs} hr ${mins} min`;
+  return `${Math.max(1, mins)} min`;
+}
+
 export default function BlendPage() {
   const signedIn = useSignedIn();
   const location = useLocation();
@@ -47,9 +80,13 @@ export default function BlendPage() {
   const navigate = useNavigate();
 
   const [displayName, setDisplayName] = useState(() => getSavedDisplayName());
+  const [serverUrl, setServerUrl] = useState(() => getBlendServerUrl());
+  const [showServerField, setShowServerField] = useState(false);
   const [blends, setBlends] = useState<SavedBlend[]>(() => loadSavedBlends());
   const [pendingBlends, setPendingBlends] = useState<PendingBlend[]>(() => loadPendingBlends());
   const [activeId, setActiveId] = useState<string | null>(() => loadSavedBlends()[0]?.id ?? null);
+  const [showCreatePanel, setShowCreatePanel] = useState(() => loadSavedBlends().length === 0);
+  const [filter, setFilter] = useState<TrackFilter>('all');
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [incomingAppUri, setIncomingAppUri] = useState<string | null>(null);
   const [joinInput, setJoinInput] = useState('');
@@ -62,6 +99,27 @@ export default function BlendPage() {
     () => blends.find((b) => b.id === activeId) ?? blends[0] ?? null,
     [blends, activeId],
   );
+
+  const heroThumbnail = useMemo(() => {
+    const first = activeBlend?.tracks[0];
+    if (!first) return null;
+    return resolveBlendArtworkUrl(first.artworkUrl, first.videoId);
+  }, [activeBlend]);
+
+  usePageTint(useArtworkColor(heroThumbnail));
+
+  useEffect(() => {
+    setFilter('all');
+  }, [activeBlend?.id]);
+
+  const filteredBlendedTracks = useMemo(() => {
+    if (!activeBlend) return [];
+    if (filter === 'all') return activeBlend.tracks;
+    return activeBlend.tracks.filter((t) => t.owner === filter);
+  }, [activeBlend, filter]);
+
+  const zenTracks = useMemo(() => filteredBlendedTracks.map(toZenTrack), [filteredBlendedTracks]);
+  const allZenTracks = useMemo(() => (activeBlend ? activeBlend.tracks.map(toZenTrack) : []), [activeBlend]);
 
   const copyText = async (text: string, key: string) => {
     try {
@@ -87,7 +145,8 @@ export default function BlendPage() {
         setBlends(loadSavedBlends());
         setPendingBlends(loadPendingBlends());
         setActiveId(joined.id);
-        setStatusMsg(`Blended with ${joined.profileA.name} (${joined.matchPercent}% Taste Match)! Synced automatically to both devices.`);
+        setShowCreatePanel(false);
+        setStatusMsg(`Blended with ${joined.profileA.name} (${joined.matchPercent}% Taste Match)! Synced automatically.`);
         return;
       }
 
@@ -97,6 +156,7 @@ export default function BlendPage() {
         const updated = upsertSavedBlend(merged);
         setBlends(updated);
         setActiveId(merged.id);
+        setShowCreatePanel(false);
         setStatusMsg(`Synced Blend with ${merged.title} (${merged.matchPercent}% match).`);
         return;
       }
@@ -110,6 +170,7 @@ export default function BlendPage() {
       const updated = upsertSavedBlend(mixed);
       setBlends(updated);
       setActiveId(mixed.id);
+      setShowCreatePanel(false);
       const syncBackUrl = buildBlendWebUrl({
         v: 1,
         kind: 'merged',
@@ -126,7 +187,6 @@ export default function BlendPage() {
     }
   };
 
-  // Handle incoming ?code=XXXXXX or #payload links
   useEffect(() => {
     const queryCode = searchParams.get('code');
     if (queryCode && /^[A-Za-z0-9]{6}$/.test(queryCode.trim())) {
@@ -164,7 +224,6 @@ export default function BlendPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, location.hash]);
 
-  // Poll pending rooms automatically so creator gets the Blend as soon as someone joins
   useEffect(() => {
     if (pendingBlends.length === 0) return;
     let cancelled = false;
@@ -177,6 +236,7 @@ export default function BlendPage() {
           setBlends(loadSavedBlends());
           setPendingBlends(loadPendingBlends());
           setActiveId(resolved.id);
+          setShowCreatePanel(false);
           setStatusMsg(`${resolved.profileB.name} joined your Blend (${resolved.matchPercent}% Taste Match)!`);
         }
       }
@@ -190,7 +250,6 @@ export default function BlendPage() {
     };
   }, [pendingBlends]);
 
-  // Also check if active room-backed Blend was refreshed by the other user
   useEffect(() => {
     const code = activeBlend?.roomCode;
     if (!code) return;
@@ -225,7 +284,6 @@ export default function BlendPage() {
         return;
       }
 
-      // Offline fallback if server is unreachable
       const webUrl = buildBlendWebUrl({
         v: 1,
         kind: 'invite',
@@ -282,12 +340,6 @@ export default function BlendPage() {
     }
   };
 
-  const handlePlayBlend = (blend: SavedBlend, startIndex = 0) => {
-    if (!blend.tracks.length) return;
-    const tracks = blend.tracks.map(toZenTrack);
-    playList(tracks, startIndex, { source: { title: `Blend • ${blend.title}`, type: 'other' } });
-  };
-
   const handleCopyShareLink = async (blend: SavedBlend) => {
     const url = blend.roomCode
       ? buildBlendRoomUrl(blend.roomCode)
@@ -299,126 +351,68 @@ export default function BlendPage() {
           b: blend.profileB,
         });
     await copyText(url, 'merged');
-    setStatusMsg('Copied Blend link — opens in the Zen app on Android or in browser on PC.');
+    setStatusMsg('Copied Blend playlist link.');
   };
 
   const handleDeleteBlend = (id: string) => {
     const next = deleteSavedBlend(id);
     setBlends(next);
     if (activeId === id) setActiveId(next[0]?.id ?? null);
+    if (next.length === 0) setShowCreatePanel(true);
   };
 
   const handleCancelPending = (code: string) => {
     setPendingBlends(removePendingBlend(code));
   };
 
+  const playlistContext = activeBlend
+    ? { source: { title: activeBlend.title, type: 'playlist' as const, id: activeBlend.id } }
+    : null;
+
+  const headerInfo: HeaderInfo | null = useMemo(() => {
+    if (!activeBlend) return null;
+    const dur = formatPlaylistDuration(activeBlend.tracks);
+    const songCount = `${activeBlend.tracks.length} ${activeBlend.tracks.length === 1 ? 'song' : 'songs'}`;
+    const meta = [songCount, dur, `${activeBlend.matchPercent}% Taste Match`].filter(Boolean).join(' • ');
+    const description =
+      activeBlend.sharedArtists.length > 0
+        ? `Shared playlist for ${activeBlend.profileA.name} and ${activeBlend.profileB.name}. You both listen to ${activeBlend.sharedArtists.slice(0, 4).join(', ')}.`
+        : `Shared Blend playlist combining ${activeBlend.profileA.name} and ${activeBlend.profileB.name}'s top tracks.`;
+    return {
+      title: activeBlend.title,
+      subtitle: 'Zen Blend Playlist',
+      meta,
+      description,
+      thumbnail: heroThumbnail,
+      artists: [
+        { name: activeBlend.profileA.name, id: null },
+        { name: activeBlend.profileB.name, id: null },
+      ],
+      explicit: false,
+      library: null,
+    };
+  }, [activeBlend, heroThumbnail]);
+
+  const sharedCount = useMemo(
+    () => (activeBlend ? activeBlend.tracks.filter((t) => t.owner === 'both').length : 0),
+    [activeBlend],
+  );
+  const aCount = useMemo(
+    () => (activeBlend ? activeBlend.tracks.filter((t) => t.owner === 'a').length : 0),
+    [activeBlend],
+  );
+  const bCount = useMemo(
+    () => (activeBlend ? activeBlend.tracks.filter((t) => t.owner === 'b').length : 0),
+    [activeBlend],
+  );
+
   return (
-    <div className={settingsUi.centered}>
-      <PageHeader title="Blend" />
-      <p className="mx-4 mb-4 type-body-tall text-secondary">
-        Combine your music taste with a friend across Web and Android into a shared playlist that syncs automatically.
-      </p>
+    <div className="pb-10">
+      {/* Top Playlist Switcher & New/Join Controls */}
+      {!activeBlend && <PageHeader title="Blend" />}
 
-      {isAndroidBrowser && incomingAppUri && (
-        <div className={`${card} flex items-center justify-between gap-3 border border-white/15`}>
-          <p className="type-callout text-primary">Have the Zen Android app installed?</p>
-          <a href={incomingAppUri} className={primaryBtn}>
-            <ExternalLink className="size-4" />
-            <span>Open in App</span>
-          </a>
-        </div>
-      )}
-
-      <div className={card}>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-          <div className="flex-1">
-            <label className="mb-1 block type-callout-emphasized text-secondary">Your Display Name</label>
-            <input
-              type="text"
-              value={displayName}
-              onChange={(e) => {
-                setDisplayName(e.target.value);
-                setSavedDisplayName(e.target.value);
-              }}
-              placeholder="Your name"
-              className={inputBox}
-            />
-          </div>
-          <button type="button" onClick={() => void handleCreateInvite()} disabled={busy} className={primaryBtn}>
-            <UserPlus className="size-4" />
-            <span>{busy ? 'Creating…' : 'Create Invite Link'}</span>
-          </button>
-        </div>
-
-        {inviteLink && (
-          <div className="mt-3 rounded-[10px] bg-black/35 p-3 border border-white/10 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="type-callout-emphasized text-primary">Shareable Blend Link</span>
-              <button type="button" onClick={() => void copyText(inviteLink, 'invite')} className={secondaryBtn}>
-                {copiedKey === 'invite' ? <Check className="size-3.5 text-key" /> : <Copy className="size-3.5" />}
-                <span>{copiedKey === 'invite' ? 'Copied' : 'Copy Link'}</span>
-              </button>
-            </div>
-            <p className="truncate type-caption text-secondary font-mono">{inviteLink}</p>
-          </div>
-        )}
-
-        <form onSubmit={(e) => void handleJoinSubmit(e)} className="mt-3 pt-3 border-t border-white/10 flex flex-col gap-2 sm:flex-row">
-          <input
-            type="text"
-            value={joinInput}
-            onChange={(e) => setJoinInput(e.target.value)}
-            placeholder="Enter 6-letter Blend code or paste invite link…"
-            className={inputBox}
-          />
-          <button type="submit" disabled={busy || !joinInput.trim()} className={secondaryBtn}>
-            <Users className="size-4" />
-            <span>Join Blend</span>
-          </button>
-        </form>
-
-        {statusMsg && <p className="mt-2.5 type-callout text-primary">{statusMsg}</p>}
-        {errorMsg && <p className="mt-2.5 type-callout text-red">{errorMsg}</p>}
-      </div>
-
-      {/* Pending Invites Waiting for a Friend */}
-      {pendingBlends.map((p) => (
-        <div key={p.code} className={`${card} flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border border-white/10`}>
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="size-10 rounded-full bg-white/10 grid place-items-center flex-none">
-              <Clock className="size-4 text-primary animate-pulse" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <p className="type-body-emphasized text-primary">Waiting for friend to join…</p>
-                <span className="rounded-pill bg-white/15 px-2.5 py-0.5 type-caption-emphasized font-mono text-primary">
-                  {p.code}
-                </span>
-              </div>
-              <p className="truncate type-caption text-secondary">
-                Share the link — your Blend will appear here automatically when they open it.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 flex-none">
-            <button type="button" onClick={() => void copyText(p.shareUrl, `pending_${p.code}`)} className={secondaryBtn}>
-              {copiedKey === `pending_${p.code}` ? <Check className="size-3.5 text-key" /> : <Copy className="size-3.5" />}
-              <span>{copiedKey === `pending_${p.code}` ? 'Copied' : 'Copy Link'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleCancelPending(p.code)}
-              title="Dismiss"
-              className={secondaryBtn}
-            >
-              <X className="size-4" />
-            </button>
-          </div>
-        </div>
-      ))}
-
-      {blends.length > 1 && (
-        <div className="mx-4 mb-4 flex flex-wrap gap-2">
+      <div className="mx-(--body-gutter) mt-4 mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {blends.map((b) => {
             const selected = b.id === activeBlend?.id;
             return (
@@ -435,115 +429,227 @@ export default function BlendPage() {
             );
           })}
         </div>
+
+        <button
+          type="button"
+          onClick={() => setShowCreatePanel((v) => !v)}
+          className={secondaryBtn}
+        >
+          {showCreatePanel ? <X className="size-4" /> : <Plus className="size-4" />}
+          <span>{showCreatePanel ? 'Close' : 'New / Join Blend'}</span>
+        </button>
+      </div>
+
+      {isAndroidBrowser && incomingAppUri && (
+        <div className={`${panelCard} flex items-center justify-between gap-3`}>
+          <p className="type-callout text-primary">Have the Zen Android app installed?</p>
+          <a href={incomingAppUri} className={primaryBtn}>
+            <ExternalLink className="size-4" />
+            <span>Open in App</span>
+          </a>
+        </div>
       )}
 
-      {activeBlend ? (
-        <div className={card}>
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-white/10">
-            <div className="flex items-center gap-3.5">
-              <div className="flex -space-x-3 flex-none">
-                <div className="size-12 rounded-full bg-white/15 border-2 border-black grid place-items-center type-title-3 text-primary uppercase">
-                  {activeBlend.profileA.name.slice(0, 1)}
-                </div>
-                <div className="size-12 rounded-full bg-white/25 border-2 border-black grid place-items-center type-title-3 text-primary uppercase">
-                  {activeBlend.profileB.name.slice(0, 1)}
-                </div>
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="type-title-3 text-primary truncate">{activeBlend.title}</h2>
-                  <span className="inline-flex items-center gap-1 rounded-pill bg-white/15 px-2.5 py-0.5 type-caption-emphasized text-primary">
-                    <Sparkles className="size-3" />
-                    {activeBlend.matchPercent}% Taste Match
-                  </span>
-                </div>
-                <p className="mt-1 type-callout text-secondary">
-                  {activeBlend.sharedArtists.length > 0
-                    ? `You both listen to ${activeBlend.sharedArtists.slice(0, 3).join(', ')}`
-                    : `${activeBlend.tracks.length} blended tracks`}
-                </p>
-              </div>
-            </div>
+      {statusMsg && (
+        <div className="mx-(--body-gutter) mb-3 rounded-[10px] bg-white/10 px-3.5 py-2 flex items-center justify-between gap-3">
+          <p className="type-callout text-primary">{statusMsg}</p>
+          <button type="button" onClick={() => setStatusMsg(null)} className="text-secondary hover:text-primary">
+            <X className="size-4" />
+          </button>
+        </div>
+      )}
+      {errorMsg && (
+        <div className="mx-(--body-gutter) mb-3 rounded-[10px] bg-red/15 px-3.5 py-2 flex items-center justify-between gap-3">
+          <p className="type-callout text-red">{errorMsg}</p>
+          <button type="button" onClick={() => setErrorMsg(null)} className="text-red/80 hover:text-red">
+            <X className="size-4" />
+          </button>
+        </div>
+      )}
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" onClick={() => handlePlayBlend(activeBlend, 0)} className={primaryBtn}>
-                <Play className="size-4 fill-current" />
-                <span>Play</span>
-              </button>
-              <button type="button" onClick={() => void handleCopyShareLink(activeBlend)} className={secondaryBtn}>
-                {copiedKey === 'merged' ? <Check className="size-4 text-key" /> : <Copy className="size-4" />}
-                <span>{copiedKey === 'merged' ? 'Copied' : 'Share Link'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleRefreshBlend(activeBlend)}
-                disabled={busy}
-                title="Sync & refresh with your latest plays"
-                className={secondaryBtn}
-              >
-                <RefreshCw className={`size-4 ${busy ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDeleteBlend(activeBlend.id)}
-                title="Delete Blend"
-                className={secondaryBtn}
-              >
-                <Trash2 className="size-4" />
-              </button>
+      {/* Pending Rooms Waiting for a Friend */}
+      {pendingBlends.map((p) => (
+        <div key={p.code} className={`${panelCard} flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between`}>
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="size-10 rounded-full bg-white/10 grid place-items-center flex-none">
+              <Clock className="size-4 text-primary animate-pulse" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <p className="type-body-emphasized text-primary">Waiting for friend to join…</p>
+                <span className="rounded-pill bg-white/15 px-2.5 py-0.5 type-caption-emphasized font-mono text-primary">
+                  {p.code}
+                </span>
+              </div>
+              <p className="truncate type-caption text-secondary">
+                Share the link — your Blend playlist will appear here automatically once they open it.
+              </p>
             </div>
           </div>
-
-          <ul className="mt-2 divide-y divide-white/5">
-            {activeBlend.tracks.map((track, idx) => {
-              const badge =
-                track.owner === 'both'
-                  ? `${activeBlend.profileA.name} & ${activeBlend.profileB.name}`
-                  : track.owner === 'a'
-                    ? activeBlend.profileA.name
-                    : activeBlend.profileB.name;
-              return (
-                <li key={`${track.videoId}_${idx}`}>
-                  <button
-                    type="button"
-                    onClick={() => handlePlayBlend(activeBlend, idx)}
-                    className="w-full flex items-center gap-3 py-2.5 px-2 rounded-[8px] text-left hover:bg-white/5 transition"
-                  >
-                    <span className="w-5 text-right type-caption text-secondary tabular-nums">{idx + 1}</span>
-                    {track.artworkUrl ? (
-                      <img
-                        src={track.artworkUrl}
-                        alt=""
-                        className="size-10 rounded-[6px] object-cover bg-white/10 flex-none"
-                        loading="lazy"
-                      />
-                    ) : (
-                      <div className="size-10 rounded-[6px] bg-white/10 flex-none grid place-items-center type-caption text-secondary">
-                        ♪
-                      </div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate type-body text-primary">{track.title}</p>
-                      <p className="truncate type-callout text-secondary">{track.artist}</p>
-                    </div>
-                    <span
-                      className={`flex-none rounded-pill px-2.5 py-0.5 type-caption ${
-                        track.owner === 'both' ? 'bg-white/20 text-primary font-medium' : 'bg-white/10 text-secondary'
-                      }`}
-                    >
-                      {badge}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <div className="flex items-center gap-2 flex-none">
+            <button type="button" onClick={() => void copyText(p.shareUrl, `pending_${p.code}`)} className={secondaryBtn}>
+              {copiedKey === `pending_${p.code}` ? <Check className="size-3.5 text-key" /> : <Copy className="size-3.5" />}
+              <span>{copiedKey === `pending_${p.code}` ? 'Copied' : 'Copy Link'}</span>
+            </button>
+            <button type="button" onClick={() => handleCancelPending(p.code)} title="Dismiss" className={secondaryBtn}>
+              <X className="size-4" />
+            </button>
+          </div>
         </div>
+      ))}
+
+      {/* Collapsible Create / Join Drawer */}
+      {showCreatePanel && (
+        <div className={panelCard}>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="flex-1">
+              <label className="mb-1 block type-callout-emphasized text-secondary">Your Display Name</label>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => {
+                  setDisplayName(e.target.value);
+                  setSavedDisplayName(e.target.value);
+                }}
+                placeholder="Your name"
+                className={inputBox}
+              />
+            </div>
+            <button type="button" onClick={() => void handleCreateInvite()} disabled={busy} className={primaryBtn}>
+              <UserPlus className="size-4" />
+              <span>{busy ? 'Creating…' : 'Create Invite Link'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowServerField((v) => !v)}
+              title="Sync Server Settings"
+              className={secondaryBtn}
+            >
+              <Settings className="size-4" />
+            </button>
+          </div>
+
+          {showServerField && (
+            <div className="mt-3">
+              <label className="mb-1 block type-caption-emphasized text-secondary">Sync Server URL</label>
+              <input
+                type="url"
+                value={serverUrl}
+                onChange={(e) => {
+                  setServerUrl(e.target.value);
+                  setBlendServerUrl(e.target.value);
+                }}
+                placeholder="https://zen-listen-together.onrender.com"
+                className={inputBox}
+              />
+            </div>
+          )}
+
+          {inviteLink && (
+            <div className="mt-3 rounded-[10px] bg-black/35 p-3 border border-white/10 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="type-callout-emphasized text-primary">Shareable Blend Link</span>
+                <button type="button" onClick={() => void copyText(inviteLink, 'invite')} className={secondaryBtn}>
+                  {copiedKey === 'invite' ? <Check className="size-3.5 text-key" /> : <Copy className="size-3.5" />}
+                  <span>{copiedKey === 'invite' ? 'Copied' : 'Copy Link'}</span>
+                </button>
+              </div>
+              <p className="truncate type-caption text-secondary font-mono">{inviteLink}</p>
+            </div>
+          )}
+
+          <form onSubmit={(e) => void handleJoinSubmit(e)} className="mt-3 pt-3 border-t border-white/10 flex flex-col gap-2 sm:flex-row">
+            <input
+              type="text"
+              value={joinInput}
+              onChange={(e) => setJoinInput(e.target.value)}
+              placeholder="Enter 6-letter Blend code or paste invite link…"
+              className={inputBox}
+            />
+            <button type="submit" disabled={busy || !joinInput.trim()} className={secondaryBtn}>
+              <Users className="size-4" />
+              <span>Join Blend</span>
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Native Zen Playlist View */}
+      {activeBlend && headerInfo && playlistContext ? (
+        <>
+          <DetailHeader
+            info={headerInfo}
+            canPlay={allZenTracks.length > 0}
+            onPlay={() => playList(zenTracks.length > 0 ? zenTracks : allZenTracks, 0, playlistContext)}
+            onShuffle={() => shuffleList(zenTracks.length > 0 ? zenTracks : allZenTracks, playlistContext)}
+            extra={
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyShareLink(activeBlend)}
+                  title="Copy Blend Playlist Link"
+                  className={detailButton.circle}
+                >
+                  {copiedKey === 'merged' ? <Check className="size-4 text-key" /> : <Share2 className="size-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshBlend(activeBlend)}
+                  disabled={busy}
+                  title="Sync & refresh with latest plays"
+                  className={detailButton.circle}
+                >
+                  <RefreshCw className={`size-4 ${busy ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteBlend(activeBlend.id)}
+                  title="Delete Blend"
+                  className={detailButton.circle}
+                >
+                  <Trash2 className="size-4" />
+                </button>
+              </>
+            }
+          />
+
+          {/* Contributor Filter Pills */}
+          <div className="mx-(--body-gutter) mb-3 flex flex-wrap items-center gap-2">
+            {(
+              [
+                ['all', `All (${activeBlend.tracks.length})`],
+                ...(sharedCount > 0 ? ([['both', `Shared (${sharedCount})`]] as [TrackFilter, string][]) : []),
+                ['a', `${activeBlend.profileA.name} (${aCount})`],
+                ['b', `${activeBlend.profileB.name} (${bCount})`],
+              ] as [TrackFilter, string][]
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`rounded-pill px-3 py-1 type-caption-emphasized transition ${
+                  filter === key ? 'bg-white text-black' : 'bg-quinary text-secondary hover:text-primary'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <TrackList tracks={zenTracks} variant="playlist" source={playlistContext.source} />
+
+          <footer className={detailFooter}>
+            <p>
+              {activeBlend.title} · {activeBlend.matchPercent}% Taste Match
+              {activeBlend.roomCode ? ` · Room ${activeBlend.roomCode}` : ''}
+            </p>
+          </footer>
+        </>
       ) : (
         pendingBlends.length === 0 && (
-          <div className={`${card} text-center py-8`}>
+          <div className={`${panelCard} text-center py-10`}>
             <Users className="size-8 mx-auto mb-2 text-secondary" />
-            <p className="type-body-emphasized text-primary">No Blends yet</p>
+            <p className="type-body-emphasized text-primary">No Blend playlists yet</p>
             <p className="mt-1 type-callout text-secondary">
               Create an invite link above and send it to a friend on Web or Android — your shared playlist will appear here automatically once they join.
             </p>

@@ -70,11 +70,13 @@ interface BlendRoomResponse {
   updatedAt: number;
 }
 
+const DEFAULT_BLEND_SERVER = 'https://zen-listen-together.onrender.com';
 const KEY_SAVED = 'zen:blend:saved:v1';
 const KEY_PENDING = 'zen:blend:pending:v1';
 const KEY_PROFILE = 'zen:blend:profile:v1';
 const KEY_PLAYS = 'zen:blend:plays:v1';
 const KEY_USER_ID = 'zen:blend:uid:v1';
+const KEY_SERVER = 'zen:blend:server:v1';
 
 interface LocalPlayEntry {
   track: BlendTrackSeed;
@@ -82,8 +84,35 @@ interface LocalPlayEntry {
   lastPlayed: number;
 }
 
+export function resolveBlendArtworkUrl(artworkUrl: string | null | undefined, videoId: string): string {
+  const clean = artworkUrl?.trim();
+  if (clean && clean !== 'null') return clean;
+  return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
+}
+
+export function getBlendServerUrl(): string {
+  try {
+    const custom = localStorage.getItem(KEY_SERVER)?.trim();
+    if (custom) return custom.replace(/\/+$/, '');
+  } catch {
+    // ignore
+  }
+  const fallback = idleServer().replace(/\/+$/, '');
+  return !fallback || fallback === 'https://party.zen.app' ? DEFAULT_BLEND_SERVER : fallback;
+}
+
+export function setBlendServerUrl(url: string): void {
+  try {
+    const clean = url.trim().replace(/\/+$/, '');
+    if (clean) localStorage.setItem(KEY_SERVER, clean);
+    else localStorage.removeItem(KEY_SERVER);
+  } catch {
+    // ignore
+  }
+}
+
 function serverBaseUrl(): string {
-  return idleServer().replace(/\/+$/, '');
+  return getBlendServerUrl();
 }
 
 function getOrCreateUserId(): string {
@@ -450,19 +479,16 @@ export function parseBlendInput(input: string): ParsedBlendInput | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  // 1. Bare 6-character Blend room code
   if (/^[A-Za-z0-9]{6}$/.test(trimmed)) {
     return { type: 'room', code: trimmed.toUpperCase() };
   }
 
-  // 2. Hash payload (#eyJ...)
   const hashIdx = trimmed.indexOf('#');
   if (hashIdx !== -1) {
     const fromHash = decodeBlendPayload(trimmed.slice(hashIdx + 1));
     if (fromHash) return { type: 'payload', payload: fromHash };
   }
 
-  // 3. URL with ?code=XXXXXX or /blend/XXXXXX
   try {
     const u = new URL(trimmed);
     const codeParam = u.searchParams.get('code');
@@ -647,7 +673,7 @@ export function toZenTrack(t: BlendedTrack): Track {
     album: null,
     durationSec: t.durationSec ?? null,
     explicit: false,
-    thumbnail: t.artworkUrl,
+    thumbnail: resolveBlendArtworkUrl(t.artworkUrl, t.videoId),
     index: null,
     plays: null,
   };
