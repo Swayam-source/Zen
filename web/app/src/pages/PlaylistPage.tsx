@@ -22,12 +22,15 @@ export default function PlaylistPage() {
     if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
   }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
 
+  const tracks = useMemo(() => {
+    const raw = playlist.data?.pages.flatMap((page) => page.tracks) ?? [];
+    return sortPlaylistTracks(raw, sortKey);
+  }, [playlist.data, sortKey]);
+
   if (missing) return <NeedsExtension />;
   if (playlist.isError && !playlist.data) return <LoadError error={playlist.error} onRetry={() => void playlist.refetch()} />;
   if (!playlist.data || !header) return <PlaylistSkeleton />;
 
-  const rawTracks = playlist.data.pages.flatMap((page) => page.tracks);
-  const tracks = useMemo(() => sortPlaylistTracks(rawTracks, sortKey), [rawTracks, sortKey]);
   const context = { source: { title: header.title, type: 'playlist' as const, id } };
   return (
     <>

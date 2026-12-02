@@ -29,13 +29,13 @@ export default function SpotifyPlaylistPage() {
   const info = useSpotifyPlaylistInfo(id);
   const rows = useSpotifyRows(id);
   const [sortKey, setSortKey] = useState<PlaylistSortKey>('default');
+  const sortedRows = useMemo(() => sortPlaylistTracks(rows.rows, sortKey), [rows.rows, sortKey]);
 
   if (extension.state === 'missing') return <NeedsExtension what="your Spotify playlists" />;
   if (!signedIn) return <EmptyState title="Sign in to Spotify" detail="Open Spotify in the sidebar to connect your account." />;
   if (rows.status === 'error' && !rows.rows.length) return <LoadError error={rows.error} onRetry={rows.retry} />;
   if (!info.data || (rows.status === 'loading' && !rows.rows.length)) return <PlaylistSkeleton />;
 
-  const sortedRows = useMemo(() => sortPlaylistTracks(rows.rows, sortKey), [rows.rows, sortKey]);
   const playable = sortedRows.filter((t) => !t.unavailable);
   const missing = rows.rows.filter((t) => t.unavailable === 'missing');
   const total = Math.max(rows.total, info.data.total);

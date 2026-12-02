@@ -3,29 +3,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { Track } from '@/data/music/types';
 import { detailButton } from './DetailHeader';
 
-export type PlaylistSortKey =
-  | 'default'
-  | 'reversed'
-  | 'title-asc'
-  | 'title-desc'
-  | 'artist-asc'
-  | 'artist-desc'
-  | 'album-asc'
-  | 'album-desc'
-  | 'duration-asc'
-  | 'duration-desc';
+export type PlaylistSortKey = 'default' | 'reversed' | 'title-asc' | 'artist-asc';
 
 const SORT_OPTIONS: { key: PlaylistSortKey; label: string }[] = [
   { key: 'default', label: 'Date Added (Default)' },
   { key: 'reversed', label: 'Date Added (Reversed)' },
   { key: 'title-asc', label: 'Title (A–Z)' },
-  { key: 'title-desc', label: 'Title (Z–A)' },
   { key: 'artist-asc', label: 'Artist (A–Z)' },
-  { key: 'artist-desc', label: 'Artist (Z–A)' },
-  { key: 'album-asc', label: 'Album (A–Z)' },
-  { key: 'album-desc', label: 'Album (Z–A)' },
-  { key: 'duration-asc', label: 'Duration (Shortest)' },
-  { key: 'duration-desc', label: 'Duration (Longest)' },
 ];
 
 export function sortPlaylistTracks(tracks: Track[], sortKey: PlaylistSortKey): Track[] {
@@ -35,13 +19,13 @@ export function sortPlaylistTracks(tracks: Track[], sortKey: PlaylistSortKey): T
   const cmpStr = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
   const leadArtist = (t: Track) => t.artists.map((a) => a.name).join(', ');
   const albumName = (t: Track) => t.album?.name?.trim() ?? '';
-  const cmpAlbum = (a: Track, b: Track, desc = false) => {
+  const cmpAlbum = (a: Track, b: Track) => {
     const alA = albumName(a);
     const alB = albumName(b);
     if (!alA && !alB) return 0;
     if (!alA) return 1;
     if (!alB) return -1;
-    return desc ? cmpStr(alB, alA) : cmpStr(alA, alB);
+    return cmpStr(alA, alB);
   };
   const cmpWithinAlbum = (a: Track, b: Track) => {
     if (a.index != null && b.index != null && a.index !== b.index) return a.index - b.index;
@@ -51,28 +35,10 @@ export function sortPlaylistTracks(tracks: Track[], sortKey: PlaylistSortKey): T
   switch (sortKey) {
     case 'title-asc':
       return copy.sort((a, b) => cmpStr(a.title, b.title));
-    case 'title-desc':
-      return copy.sort((a, b) => cmpStr(b.title, a.title));
     case 'artist-asc':
       return copy.sort(
         (a, b) => cmpStr(leadArtist(a), leadArtist(b)) || cmpAlbum(a, b) || cmpWithinAlbum(a, b),
       );
-    case 'artist-desc':
-      return copy.sort(
-        (a, b) => cmpStr(leadArtist(b), leadArtist(a)) || cmpAlbum(a, b) || cmpWithinAlbum(a, b),
-      );
-    case 'album-asc':
-      return copy.sort(
-        (a, b) => cmpAlbum(a, b) || cmpStr(leadArtist(a), leadArtist(b)) || cmpWithinAlbum(a, b),
-      );
-    case 'album-desc':
-      return copy.sort(
-        (a, b) => cmpAlbum(a, b, true) || cmpStr(leadArtist(a), leadArtist(b)) || cmpWithinAlbum(a, b),
-      );
-    case 'duration-asc':
-      return copy.sort((a, b) => (a.durationSec ?? Number.MAX_SAFE_INTEGER) - (b.durationSec ?? Number.MAX_SAFE_INTEGER));
-    case 'duration-desc':
-      return copy.sort((a, b) => (b.durationSec ?? -1) - (a.durationSec ?? -1));
     default:
       return tracks;
   }
