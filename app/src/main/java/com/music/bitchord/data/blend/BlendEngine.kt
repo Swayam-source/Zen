@@ -153,7 +153,6 @@ object BlendEngine {
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
     private fun backendBaseUrl(): String {
-        val custom = runCatching { AppSettings.partyServerUrl.value.trim() }.getOrNull().orEmpty()
         return custom.ifBlank { DEFAULT_BACKEND }.trimEnd('/')
     }
 
