@@ -1,12 +1,11 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router';
 import { DetailHeader } from '@/components/music/DetailHeader';
+import { PlaylistSortControl, sortPlaylistTracks, type PlaylistSortKey } from '@/components/music/PlaylistSortControl';
 import { playList, shuffleList } from '@/components/music/play';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import { usePlaylist, useYouTubeReady } from '@/data/music/queries';
-import { useArtworkColor } from '@/lib/artworkColor';
-import { usePageTint } from '@/lib/usePageTint';
 import { PlaylistSkeleton } from '@/skeletons/PageSkeletons';
 import { detailFooter } from './pageStyles';
 
@@ -16,7 +15,7 @@ export default function PlaylistPage() {
   const { missing } = useYouTubeReady();
   const playlist = usePlaylist(id);
   const header = playlist.data?.pages[0]?.header ?? null;
-  usePageTint(useArtworkColor(header?.thumbnail));
+  const [sortKey, setSortKey] = useState<PlaylistSortKey>('default');
 
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = playlist;
   const onNearEnd = useCallback(() => {
@@ -27,7 +26,8 @@ export default function PlaylistPage() {
   if (playlist.isError && !playlist.data) return <LoadError error={playlist.error} onRetry={() => void playlist.refetch()} />;
   if (!playlist.data || !header) return <PlaylistSkeleton />;
 
-  const tracks = playlist.data.pages.flatMap((page) => page.tracks);
+  const rawTracks = playlist.data.pages.flatMap((page) => page.tracks);
+  const tracks = useMemo(() => sortPlaylistTracks(rawTracks, sortKey), [rawTracks, sortKey]);
   const context = { source: { title: header.title, type: 'playlist' as const, id } };
   return (
     <>
@@ -36,6 +36,7 @@ export default function PlaylistPage() {
         canPlay={tracks.length > 0}
         onPlay={() => playList(tracks, 0, context)}
         onShuffle={() => shuffleList(tracks, context)}
+        extra={<PlaylistSortControl value={sortKey} onChange={setSortKey} />}
       />
       <TrackList tracks={tracks} variant="playlist" onNearEnd={onNearEnd} source={context.source} />
       {isFetchingNextPage && <div className="flex justify-center py-5 type-callout text-secondary">Loading more songs…</div>}

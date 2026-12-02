@@ -19,6 +19,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { PageHeader } from '@/components/PageHeader';
 import { DetailHeader, detailButton } from '@/components/music/DetailHeader';
+import { PlaylistSortControl, sortPlaylistTracks, type PlaylistSortKey } from '@/components/music/PlaylistSortControl';
 import { playList, shuffleList } from '@/components/music/play';
 import { TrackList } from '@/components/music/TrackList';
 import { ANDROID_APP_ID } from '@/data/blend/androidAppId';
@@ -50,8 +51,6 @@ import {
 } from '@/data/blend/blendEngine';
 import { useSignedIn } from '@/data/music/queries';
 import type { HeaderInfo } from '@/data/music/types';
-import { useArtworkColor } from '@/lib/artworkColor';
-import { usePageTint } from '@/lib/usePageTint';
 import { detailFooter } from './pageStyles';
 
 const panelCard = 'mx-(--body-gutter) mb-4 rounded-[14px] bg-quinary p-4 border border-white/10';
@@ -129,8 +128,7 @@ export default function BlendPage() {
     if (!first) return null;
     return resolveBlendArtworkUrl(first.artworkUrl, first.videoId);
   }, [openedBlend]);
-
-  usePageTint(useArtworkColor(heroThumbnail));
+  const [sortKey, setSortKey] = useState<PlaylistSortKey>('default');
 
   useEffect(() => {
     setFilter('all');
@@ -142,7 +140,7 @@ export default function BlendPage() {
     return openedBlend.tracks.filter((t) => t.owner === filter);
   }, [openedBlend, filter]);
 
-  const zenTracks = useMemo(() => filteredBlendedTracks.map(toZenTrack), [filteredBlendedTracks]);
+  const zenTracks = useMemo(() => sortPlaylistTracks(filteredBlendedTracks.map(toZenTrack), sortKey), [filteredBlendedTracks, sortKey]);
   const allZenTracks = useMemo(() => (openedBlend ? openedBlend.tracks.map(toZenTrack) : []), [openedBlend]);
 
   const copyText = async (text: string, key: string) => {
@@ -465,6 +463,7 @@ export default function BlendPage() {
           onShuffle={() => shuffleList(zenTracks.length > 0 ? zenTracks : allZenTracks, playlistContext)}
           extra={
             <>
+              <PlaylistSortControl value={sortKey} onChange={setSortKey} />
               <button
                 type="button"
                 onClick={() => void handleCopyShareLink(openedBlend)}
