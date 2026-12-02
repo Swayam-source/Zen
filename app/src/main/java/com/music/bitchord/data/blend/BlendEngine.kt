@@ -153,7 +153,9 @@ object BlendEngine {
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
     private fun backendBaseUrl(): String {
-        return custom.ifBlank { DEFAULT_BACKEND }.trimEnd('/')
+        val ctx = appContextRef
+        if (ctx != null) return getServerUrl(ctx)
+        return BuildConfig.LISTEN_TOGETHER_SERVER.trim().trimEnd('/').ifBlank { "https://zen-listen-together.onrender.com" }
     }
 
     fun ensureLoaded(context: Context) {
