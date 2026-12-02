@@ -41,5 +41,7 @@ services:
       # Set to the public https origin (e.g. https://party.example.com) when a
       # proxy in front of Render may not carry X-Forwarded-Proto through;
       # invite deep links then use it verbatim.
+      - key: JAM_ALLOWED_ORIGINS
+        value: https://zen-web-umber.vercel.app
       - key: JAM_PUBLIC_ORIGIN
         sync: false
