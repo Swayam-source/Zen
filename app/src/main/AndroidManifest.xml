@@ -245,6 +245,33 @@
                     android:pathPattern="/invite/......" />
             </intent-filter>
 
+            <!-- Cross-platform Blend deep links (Android & Web) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="zen"
+                    android:host="blend" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="zen-web-umber.vercel.app"
+                    android:pathPrefix="/blend" />
+                <data
+                    android:scheme="https"
+                    android:host="zen.kushagrasingh.in"
+                    android:pathPrefix="/blend" />
+                <data
+                    android:scheme="https"
+                    android:host="bitchord.kushagrasingh.in"
+                    android:pathPrefix="/blend" />
+            </intent-filter>
+
             <!-- Custom scheme for Listen Together invites on custom server deployments. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

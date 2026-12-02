@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lan
@@ -54,6 +55,12 @@ fun libraryLinks(): List<LibraryLink> {
         icon = icon,
     )
     return listOfNotNull(
+        link(
+            "Blend",
+            "Shared playlists with friends",
+            BLEND_BROWSE_ID,
+            Icons.Rounded.People,
+        ),
         link(
             stringResource(R.string.downloads),
             stringResource(R.string.downloaded_songs),
@@ -164,3 +171,5 @@ fun LibraryReplayEntry(
         )
     }
 }
+
+const val BLEND_BROWSE_ID = "local:blend"

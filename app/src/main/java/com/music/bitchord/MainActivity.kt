@@ -134,6 +134,8 @@ import com.music.bitchord.auth.WebSessionMode
 import com.music.bitchord.auth.YtMusicLoginScreen
 import com.music.bitchord.data.AppUpdateChecker
 import com.music.bitchord.data.LocalMediaRepository
+import com.music.bitchord.data.blend.BlendInviteLink
+import com.music.bitchord.data.blend.BlendPayloadV1
 import com.music.bitchord.data.listentogether.JamInviteLink
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.listentogether.partyQueueIndexOf
@@ -191,6 +193,8 @@ import com.music.bitchord.ui.screens.libraryDeviceItems
 import com.music.bitchord.ui.screens.SPOTIFY_BROWSE_ID
 import com.music.bitchord.ui.screens.libraryLinks
 import com.music.bitchord.ui.screens.CACHE_FOLDER_BROWSE_ID
+import com.music.bitchord.ui.screens.BLEND_BROWSE_ID
+import com.music.bitchord.ui.screens.BlendScreen
 import com.music.bitchord.ui.screens.ListenTogetherScreen
 import com.music.bitchord.ui.screens.PartyServerEditor
 import com.music.bitchord.ui.screens.SignatureApiEditor
@@ -434,6 +438,7 @@ class MainActivity : AppCompatActivity() {
         // the request already standing by the time BitChordApp first reads it.
         PlayerDeepLink.consume(intent)
         JamInviteLink.consume(intent)
+        BlendInviteLink.consume(intent)
         // Likewise for a link tapped or shared from another app — see [MusicLink].
         MusicLink.consume(intent)
         com.music.bitchord.data.discord.DiscordNative.bindActivity(this)
@@ -572,6 +577,7 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         PlayerDeepLink.consume(intent)
         JamInviteLink.consume(intent)
+        BlendInviteLink.consume(intent)
         MusicLink.consume(intent)
         com.music.bitchord.data.discord.DiscordAuthManager.consumeRedirectIntent(this, intent)
     }
@@ -991,6 +997,19 @@ private fun BitChordApp(
     )
     val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
     val incomingJamInvite by JamInviteLink.pending.collectAsStateWithLifecycle()
+    val incomingBlendInvite by BlendInviteLink.pending.collectAsStateWithLifecycle()
+    var activeBlendPayload by remember { mutableStateOf<BlendPayloadV1?>(null) }
+
+    LaunchedEffect(incomingBlendInvite) {
+        val payload = incomingBlendInvite ?: return@LaunchedEffect
+        activeBlendPayload = payload
+        dismissPlayer()
+        replayStory = null
+        showReplayShare = false
+        webSession = null
+        navigator.reset(AppRoute.Blend)
+        BlendInviteLink.handled()
+    }
     var activeJamInviteCode by rememberSaveable { mutableStateOf<String?>(null) }
     var activeJamInviteServer by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -2345,6 +2364,10 @@ private fun BitChordApp(
                 navigator.push(AppRoute.Spotify)
                 return@let
             }
+            if (id == BLEND_BROWSE_ID) {
+                navigator.push(AppRoute.Blend)
+                return@let
+            }
             if ((id == "local:all" || id == "local:downloads") && !LocalMediaRepository.hasStoragePermission(context)) {
                 mediaPermissionLauncher.launch(mediaPermission)
             }
@@ -3293,6 +3316,15 @@ private fun BitChordApp(
                                 onConfirmRestore = { driveAlerts.restore = it },
                                 onDone = { navigator.pop() },
                             )
+                        } else if (pageRoute == AppRoute.Blend) {
+                            BlendScreen(
+                                incomingPayload = activeBlendPayload,
+                                onPayloadHandled = { activeBlendPayload = null },
+                                onPlaySongs = { songs, index, title ->
+                                    playFrom(songs, index, QueueSource(title, PlaybackSourceType.HISTORY))
+                                },
+                                contentPadding = listPadding,
+                            )
                         } else if (pageRoute == AppRoute.ListenTogether) {
                             ListenTogetherScreen(
                                 signedIn = signedIn,
@@ -4048,6 +4080,7 @@ private fun BitChordApp(
                         AppRoute.AccountScrobbling -> stringResource(R.string.account_scrobbling)
                         AppRoute.Sources -> stringResource(R.string.sources)
                         AppRoute.ListenTogether -> stringResource(R.string.listen_together)
+                        AppRoute.Blend -> "Blend"
                         AppRoute.WearOs -> stringResource(R.string.wear_os_page_title)
                         AppRoute.DriveBackup -> stringResource(R.string.drive_backup_title)
                         AppRoute.DriveDevices -> stringResource(R.string.drive_devices_title)
