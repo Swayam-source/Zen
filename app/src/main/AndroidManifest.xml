@@ -245,6 +245,17 @@
                     android:pathPattern="/invite/......" />
             </intent-filter>
 
+            <!-- Verified Android App Link: opens https://zen-web-umber.vercel.app/blend directly in app -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="zen-web-umber.vercel.app"
+                    android:pathPrefix="/blend" />
+            </intent-filter>
+
             <!-- Cross-platform Blend deep links (Android & Web) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -258,10 +269,6 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="https"
-                    android:host="zen-web-umber.vercel.app"
-                    android:pathPrefix="/blend" />
                 <data
                     android:scheme="https"
                     android:host="zen.kushagrasingh.in"

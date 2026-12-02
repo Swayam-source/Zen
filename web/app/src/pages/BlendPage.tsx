@@ -1,8 +1,9 @@
-import { Check, Copy, Link2, Play, RefreshCw, Sparkles, Trash2, UserPlus, Users } from 'lucide-react';
+import { Check, Copy, ExternalLink, Play, RefreshCw, Sparkles, Trash2, UserPlus, Users } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { PageHeader } from '@/components/PageHeader';
 import { playList } from '@/components/music/play';
+import { ANDROID_APP_ID } from '@/data/blend/androidAppId';
 import {
   buildBlendAppUrl,
   buildBlendWebUrl,
@@ -29,6 +30,8 @@ const secondaryBtn =
 const inputBox =
   'w-full rounded-[10px] bg-black/40 border border-white/10 px-3 py-2 type-body text-primary placeholder:text-secondary focus:outline-none focus:border-white/30';
 
+const isAndroidBrowser = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+
 export default function BlendPage() {
   const signedIn = useSignedIn();
   const location = useLocation();
@@ -38,7 +41,7 @@ export default function BlendPage() {
   const [blends, setBlends] = useState<SavedBlend[]>(() => loadSavedBlends());
   const [activeId, setActiveId] = useState<string | null>(() => loadSavedBlends()[0]?.id ?? null);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
-  const [androidLink, setAndroidLink] = useState<string | null>(null);
+  const [incomingAppUri, setIncomingAppUri] = useState<string | null>(null);
   const [joinInput, setJoinInput] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -100,10 +103,29 @@ export default function BlendPage() {
 
   useEffect(() => {
     if (!location.hash || location.hash.length < 10) return;
-    const payload = parseBlendInput(location.hash);
+    const rawToken = location.hash.slice(1);
+    const payload = parseBlendInput(rawToken);
     if (!payload) return;
+
+    const appUri = buildBlendAppUrl(payload);
+    setIncomingAppUri(appUri);
+
     void applyPayload(payload).finally(() => {
       navigate('/blend', { replace: true });
+
+      // On Android browsers, hand off to the native Zen app if installed (with safe fallback to /blend)
+      if (isAndroidBrowser) {
+        const guardKey = `zen:blend:handoff:${rawToken.slice(0, 24)}`;
+        try {
+          if (!sessionStorage.getItem(guardKey)) {
+            sessionStorage.setItem(guardKey, '1');
+            const fallback = encodeURIComponent(`${window.location.origin}/blend`);
+            window.location.href = `intent://blend#${rawToken}#Intent;scheme=zen;package=${ANDROID_APP_ID};S.browser_fallback_url=${fallback};end`;
+          }
+        } catch {
+          // ignore
+        }
+      }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.hash]);
@@ -125,9 +147,7 @@ export default function BlendPage() {
         a: me,
       };
       const webUrl = buildBlendWebUrl(payload);
-      const appUrl = buildBlendAppUrl(payload);
       setInviteLink(webUrl);
-      setAndroidLink(appUrl);
       await copyText(webUrl, 'invite');
       setStatusMsg(`Invite link created using ${me.tracks.length} of your top tracks and copied to clipboard.`);
     } finally {
@@ -140,7 +160,7 @@ export default function BlendPage() {
     setErrorMsg(null);
     const parsed = parseBlendInput(joinInput);
     if (!parsed) {
-      setErrorMsg('Invalid Blend invite link. Paste a full Zen Blend link from Web or Android.');
+      setErrorMsg('Invalid Blend invite link. Paste a Zen Blend link from Web or Android.');
       return;
     }
     setJoinInput('');
@@ -180,7 +200,7 @@ export default function BlendPage() {
       b: blend.profileB,
     });
     await copyText(url, 'merged');
-    setStatusMsg('Copied synced Blend link — anyone who opens it gets this exact playlist.');
+    setStatusMsg('Copied synced Blend link — opens in the Zen app on Android or in browser on PC.');
   };
 
   const handleDeleteBlend = (id: string) => {
@@ -195,6 +215,16 @@ export default function BlendPage() {
       <p className="mx-4 mb-4 type-body-tall text-secondary">
         Combine your music taste with a friend across Web and Android into a shared playlist updated from your top tracks and artists.
       </p>
+
+      {isAndroidBrowser && incomingAppUri && (
+        <div className={`${card} flex items-center justify-between gap-3 border border-white/15`}>
+          <p className="type-callout text-primary">Have the Zen Android app installed?</p>
+          <a href={incomingAppUri} className={primaryBtn}>
+            <ExternalLink className="size-4" />
+            <span>Open in App</span>
+          </a>
+        </div>
+      )}
 
       <div className={card}>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
@@ -218,24 +248,15 @@ export default function BlendPage() {
         </div>
 
         {inviteLink && (
-          <div className="mt-3 rounded-[10px] bg-black/35 p-3 border border-white/10 space-y-2">
+          <div className="mt-3 rounded-[10px] bg-black/35 p-3 border border-white/10 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="type-callout-emphasized text-primary">Shareable Blend Link (Web & Android)</span>
+              <span className="type-callout-emphasized text-primary">Shareable Blend Link</span>
               <button type="button" onClick={() => void copyText(inviteLink, 'invite')} className={secondaryBtn}>
                 {copiedKey === 'invite' ? <Check className="size-3.5 text-key" /> : <Copy className="size-3.5" />}
                 <span>{copiedKey === 'invite' ? 'Copied' : 'Copy Link'}</span>
               </button>
             </div>
             <p className="truncate type-caption text-secondary font-mono">{inviteLink}</p>
-            {androidLink && (
-              <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/5">
-                <span className="truncate type-caption text-secondary font-mono">{androidLink}</span>
-                <button type="button" onClick={() => void copyText(androidLink, 'android')} className={secondaryBtn}>
-                  {copiedKey === 'android' ? <Check className="size-3.5 text-key" /> : <Link2 className="size-3.5" />}
-                  <span>{copiedKey === 'android' ? 'Copied' : 'App URI'}</span>
-                </button>
-              </div>
-            )}
           </div>
         )}
 
