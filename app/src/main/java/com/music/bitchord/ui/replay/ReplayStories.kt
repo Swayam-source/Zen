@@ -87,6 +87,8 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ReplaySummary
+import com.music.bitchord.data.stats.TrackReleaseYears
+import com.music.bitchord.data.stats.computeListeningAge
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
 import com.music.bitchord.ui.player.rememberArtworkColors
@@ -170,17 +172,17 @@ fun ReplayStories(
         previewOverride = null
     }
 
+    val yearRevision by TrackReleaseYears.revision.collectAsState()
+    LaunchedEffect(summary) {
+        TrackReleaseYears.ensureInit(context)
+        TrackReleaseYears.noticeAll(summary.songs.take(25).map { it.song })
+    }
+    val ageProfile = remember(summary, yearRevision) { computeListeningAge(summary) }
     val resolvedGenres = remember(summary) { resolvedGenresFor(summary) }
 
-    val slideSongAndArt: Pair<Song?, String?> = remember(
-        summary,
-        resolvedGenres,
-        currentSlide,
-        activeArtistIdx,
-        activeGenreIdx,
-    ) {
+    fun songAndArtFor(slide: DeckSlide): Pair<Song?, String?> {
         val topSong = summary.songs.firstOrNull()?.song
-        when (currentSlide) {
+        return when (slide) {
             DeckSlide.Welcome -> topSong to (topSong?.thumbnailUrl ?: summary.artists.firstOrNull()?.artworkUrl)
             DeckSlide.ListeningTime -> topSong to (summary.artists.firstOrNull()?.artworkUrl ?: topSong?.thumbnailUrl)
             DeckSlide.TopArtistsCards -> {
@@ -189,12 +191,12 @@ fun ReplayStories(
                 byArtist to (artist?.artworkUrl ?: byArtist?.thumbnailUrl)
             }
             is DeckSlide.SongMosaicReveal -> {
-                val s = summary.songs.getOrNull(currentSlide.songIndex)?.song ?: topSong
+                val s = summary.songs.getOrNull(slide.songIndex)?.song ?: topSong
                 s to s?.thumbnailUrl
             }
             DeckSlide.TopSongsList -> topSong to topSong?.thumbnailUrl
             is DeckSlide.AlbumVinylReveal -> {
-                val album = summary.albums.getOrNull(currentSlide.albumIndex)
+                val album = summary.albums.getOrNull(slide.albumIndex)
                 val track = album?.let { al ->
                     summary.songs.firstOrNull { it.song.albumName.equals(al.title, ignoreCase = true) }?.song
                 } ?: topSong
@@ -216,18 +218,42 @@ fun ReplayStories(
                 track to (artistForGenre?.artworkUrl ?: track?.thumbnailUrl)
             }
             DeckSlide.ListeningRhythm -> topSong to (summary.albums.firstOrNull()?.artworkUrl ?: topSong?.thumbnailUrl)
+            DeckSlide.ListeningAge -> {
+                val eraSong = ageProfile?.peakEraSong ?: topSong
+                eraSong to (eraSong?.thumbnailUrl ?: topSong?.thumbnailUrl)
+            }
             DeckSlide.SummaryPoster -> topSong to topSong?.thumbnailUrl
         }
+    }
+
+    val slideSongAndArt = remember(summary, resolvedGenres, ageProfile, currentSlide, activeArtistIdx, activeGenreIdx) {
+        songAndArtFor(currentSlide)
     }
 
     val activeSong = previewOverride?.first ?: slideSongAndArt.first
     val activeArtUrl = previewOverride?.second ?: slideSongAndArt.second
 
-    LaunchedEffect(activeSong?.videoId) {
-        val song = activeSong
+    // Wait for fast flings to settle before switching ExoPlayer tracks, and immediately
+    // prime the next slide's audio on the standby deck so normal scrolling has zero delay.
+    val settledIdx = pagerState.settledPage.coerceIn(0, slides.lastIndex)
+    val settledSong = remember(summary, resolvedGenres, ageProfile, settledIdx, activeArtistIdx, activeGenreIdx, previewOverride) {
+        previewOverride?.first ?: songAndArtFor(slides[settledIdx]).first
+    }
+    val nextSlideSong = remember(summary, resolvedGenres, ageProfile, settledIdx, activeArtistIdx, activeGenreIdx) {
+        slides.getOrNull(settledIdx + 1)?.let { songAndArtFor(it).first }
+    }
+
+    LaunchedEffect(settledSong?.videoId, nextSlideSong?.videoId, pagerState.isScrollInProgress) {
+        if (pagerState.isScrollInProgress && previewOverride == null) return@LaunchedEffect
+        val song = settledSong
         if (song != null) {
             val clip = clipPlayer.clipFor(song, previewStartMs(song))
             clipPlayer.play(clip)
+        }
+        val upcoming = nextSlideSong
+        if (upcoming != null && upcoming.videoId != song?.videoId) {
+            val nextClip = clipPlayer.clipFor(upcoming, previewStartMs(upcoming))
+            clipPlayer.prime(nextClip)
         }
     }
 
@@ -353,6 +379,7 @@ fun ReplayStories(
                     },
                 )
                 DeckSlide.ListeningRhythm -> ListeningRhythmSlide(summary, labels)
+                DeckSlide.ListeningAge -> ListeningAgeSlide(summary, labels, ageProfile)
                 DeckSlide.SummaryPoster -> SummaryPosterSlide(summary, labels)
             }
         }
@@ -483,6 +510,7 @@ fun ReplayStories(
             DeckSlide.TopArtistsCards -> "Share artist card"
             is DeckSlide.SongMosaicReveal -> "Share #${currentSlide.rank} song"
             is DeckSlide.AlbumVinylReveal -> "Share #${currentSlide.rank} album"
+            DeckSlide.ListeningAge -> "Share listening age"
             else -> "Share this story"
         }
 

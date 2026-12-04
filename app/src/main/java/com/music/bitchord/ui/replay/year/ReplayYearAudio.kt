@@ -6,6 +6,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -21,28 +22,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * The year story's soundtrack: one short clip per card, each from its song's
- * best part, faded across from one card to the next.
- *
- * ## Why not the app's own player
- *
- * The clips must leave no trace. Through the main player they would land in the
- * queue and the history, count towards next year's Replay, scrobble, start
- * Automix analysing them and put each one in the notification. So the clips are
- * read straight off the same cache the lyrics share video cuts its audio from
- * ([AudioCache.opusShareSource]) into two players of their own that nothing else
- * knows about.
- *
- * ## Why two players
- *
- * So the next card's clip is already loaded and sitting at its start point
- * while this one plays. A single player would have to fetch and seek after the
- * card turned, and the reveal the clip is timed to would land in silence.
- * The two take turns: one is heard, the other waits.
- *
- * Audio focus is not asked for. The story pauses the app's own music itself
- * when it opens, and asking would make the system pause the app's session and
- * leave it waiting to be told to resume.
+ * The Replay story soundtrack: two alternating ExoPlayer decks so the next slide's
+ * clip can be pre-buffered before the user swipes, with generation-guarded fades
+ * so rapid scrolling never cancels or silences the active track.
  *
  * Main thread only, like ExoPlayer.
  */
@@ -55,14 +37,28 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
     private class Deck(val player: ExoPlayer) {
         var key: String? = null
         var fade: Job? = null
+        var primeJob: Job? = null
+        var token: Long = 0L
     }
 
-    private val decks = Array(2) { Deck(newPlayer()) }
+    private val decks = Array(2) { idx ->
+        val p = newPlayer()
+        val d = Deck(p)
+        p.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                // Clear cached key on stream failure so the next play() cleanly retries.
+                d.key = null
+            }
+        })
+        d
+    }
 
     /** Which deck is the one being heard. */
     private var live = 0
 
     private var held = false
+
+    private var released = false
 
     var muted: Boolean = false
         set(value) {
@@ -79,14 +75,13 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
                 .build(),
             false,
         )
-        repeatMode = Player.REPEAT_MODE_OFF
+        // Loop preview clips seamlessly while the user reads or inspects a slide.
+        repeatMode = Player.REPEAT_MODE_ONE
         volume = 0f
     }
 
     /**
-     * [song]'s audio from [startMs], or null when there is none to read: a row
-     * from an addon has no YouTube recording to cut from, and the cache can't
-     * open anything before the player service has set it up.
+     * [song]'s audio from [startMs], or null when there is none to read.
      */
     fun clipFor(song: Song, startMs: Long): Clip? {
         val id = song.videoId
@@ -103,61 +98,92 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
         }
     }
 
-    /** Loads [clip] on the waiting deck, so [play] can start it without a gap. */
+    /** Loads [clip] on the waiting deck so [play] can start it with zero delay. */
     fun prime(clip: Clip?) {
-        if (clip == null || decks[live].key == clip.key) return
+        if (released || clip == null || decks[live].key == clip.key) return
         val deck = decks[1 - live]
-        if (deck.key == clip.key) return
-        // The waiting deck is usually the one the last card is still fading out
-        // on. Loading over it now would cut that fade dead, so it waits.
+        if (deck.key == clip.key && deck.player.playbackState != Player.STATE_IDLE) return
+        deck.primeJob?.cancel()
         val fading = deck.fade
-        scope.launch {
+        val expectedDeck = deck
+        deck.primeJob = scope.launch {
             fading?.join()
-            if (decks[live] !== deck && deck.key != clip.key) load(deck, clip)
+            if (released) return@launch
+            if (decks[live] !== expectedDeck && expectedDeck.key != clip.key) {
+                load(expectedDeck, clip)
+            }
         }
     }
 
     /**
-     * Fades the clip being heard out and [clip] in. Null fades to silence, for
-     * a card with nothing to play. Already playing [clip] carries on.
+     * Fades the clip being heard out and [clip] in. Null fades to silence.
+     * Safe against rapid scrolling: every deck carries a monotonic [Deck.token] so
+     * an earlier slide's fade-out can never pause or wipe a deck that was reclaimed.
      */
     fun play(clip: Clip?) {
+        if (released) return
         val current = decks[live]
         if (clip != null && current.key == clip.key) {
+            current.primeJob?.cancel()
+            current.fade?.cancel()
+            current.token++
+            val state = current.player.playbackState
+            if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
+                load(current, clip)
+            }
             if (!held) current.player.play()
+            fadeWhenReady(current, if (muted) 0f else 1f, FADE_IN_MS)
             return
         }
+
         stop(current, FADE_OUT_MS)
         if (clip == null) return
+
         val next = decks[1 - live]
-        if (next.key != clip.key) load(next, clip)
+        next.primeJob?.cancel()
+        next.fade?.cancel()
+        val needsLoad = next.key != clip.key ||
+            next.player.playbackState == Player.STATE_IDLE ||
+            next.player.playbackState == Player.STATE_ENDED
+        if (needsLoad) {
+            load(next, clip)
+        } else {
+            next.token++
+        }
         live = 1 - live
         next.player.volume = 0f
         if (!held) next.player.play()
-        fade(next, if (muted) 0f else 1f, FADE_IN_MS)
+        fadeWhenReady(next, if (muted) 0f else 1f, FADE_IN_MS)
     }
 
     /** A finger is on the card, or the share sheet is up: everything holds. */
     fun hold(holding: Boolean) {
-        if (held == holding) return
+        if (released || held == holding) return
         held = holding
         val deck = decks[live]
         if (deck.key == null) return
-        if (holding) deck.player.pause() else deck.player.play()
+        if (holding) {
+            deck.player.pause()
+        } else {
+            deck.player.play()
+            if (!muted && deck.player.volume < 0.99f) {
+                fadeWhenReady(deck, 1f, MUTE_FADE_MS)
+            }
+        }
     }
 
     /**
-     * Fades out and lets go of both players.
-     *
-     * On a scope of its own, not [scope]: this runs as the story leaves the
-     * screen, which is exactly when the story's scope is cancelled, and a fade
-     * launched there would be cancelled with it, leaving a player that is
-     * never released and still playing.
+     * Fades out and lets go of both players on an independent scope so closing
+     * the screen never leaks a playing ExoPlayer.
      */
     fun release() {
+        if (released) return
+        released = true
         val after = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         decks.forEach { deck ->
+            deck.primeJob?.cancel()
             deck.fade?.cancel()
+            deck.token++
             val player = deck.player
             if (!player.isPlaying) {
                 player.release()
@@ -174,19 +200,26 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
     }
 
     private fun load(deck: Deck, clip: Clip) {
+        deck.primeJob?.cancel()
         deck.fade?.cancel()
+        deck.token++
+        deck.player.playWhenReady = false
+        deck.player.stop()
+        deck.player.clearMediaItems()
         deck.player.volume = 0f
         deck.player.setMediaSource(clip.source(), clip.startMs)
-        deck.player.playWhenReady = false
         deck.player.prepare()
         deck.key = clip.key
     }
 
     private fun stop(deck: Deck, millis: Long) {
+        deck.primeJob?.cancel()
         if (deck.key == null) return
         deck.fade?.cancel()
+        val myToken = ++deck.token
         deck.fade = scope.launch {
             ramp(deck.player, 0f, millis)
+            if (deck.token != myToken || decks[live] === deck) return@launch
             deck.player.pause()
             deck.player.stop()
             deck.key = null
@@ -195,18 +228,48 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
 
     private fun fade(deck: Deck, to: Float, millis: Long) {
         deck.fade?.cancel()
-        deck.fade = scope.launch { ramp(deck.player, to, millis) }
+        val myToken = deck.token
+        deck.fade = scope.launch {
+            if (deck.token != myToken) return@launch
+            ramp(deck.player, to, millis)
+        }
     }
 
-    /** Volume from wherever it is to [to], in small steps, a frame or so apart. */
+    /**
+     * Waits briefly for ExoPlayer to finish buffering before ramping volume up,
+     * so uncached tracks fade in smoothly as audio begins rather than spending
+     * the whole fade window in silence.
+     */
+    private fun fadeWhenReady(deck: Deck, to: Float, millis: Long) {
+        deck.fade?.cancel()
+        val myToken = deck.token
+        deck.fade = scope.launch {
+            if (to <= 0f) {
+                deck.player.volume = 0f
+                return@launch
+            }
+            var waited = 0L
+            while (
+                !released &&
+                deck.token == myToken &&
+                decks[live] === deck &&
+                deck.player.playbackState == Player.STATE_BUFFERING &&
+                waited < READY_WAIT_CAP_MS
+            ) {
+                delay(24L)
+                waited += 24L
+            }
+            if (released || deck.token != myToken || decks[live] !== deck) return@launch
+            ramp(deck.player, if (muted) 0f else to, millis)
+        }
+    }
+
     private suspend fun ramp(player: ExoPlayer, to: Float, millis: Long) {
         val from = player.volume
         val steps = (millis / STEP_MS).coerceAtLeast(1)
         for (i in 1..steps) {
             delay(STEP_MS)
             val t = i.toFloat() / steps
-            // Rising fast and falling late: a straight line in both directions
-            // sounds like a dip in the middle of the crossfade.
             val eased = if (to > from) kotlin.math.sqrt(t) else t * t
             player.volume = from + (to - from) * eased
         }
@@ -214,9 +277,10 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
     }
 
     private companion object {
-        const val FADE_IN_MS = 500L
-        const val FADE_OUT_MS = 420L
-        const val MUTE_FADE_MS = 200L
+        const val FADE_IN_MS = 380L
+        const val FADE_OUT_MS = 320L
+        const val MUTE_FADE_MS = 180L
+        const val READY_WAIT_CAP_MS = 3_500L
         const val STEP_MS = 16L
     }
 }

@@ -94,7 +94,10 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ReplayPeriod
+import com.music.bitchord.data.stats.ListeningAgeProfile
 import com.music.bitchord.data.stats.ReplaySummary
+import com.music.bitchord.data.stats.TrackReleaseYears
+import com.music.bitchord.data.stats.computeListeningAge
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
 import com.music.bitchord.ui.player.rememberArtworkColors
@@ -136,6 +139,7 @@ internal sealed interface DeckSlide {
     data object TopAlbumsList : DeckSlide
     data object TopGenres : DeckSlide
     data object ListeningRhythm : DeckSlide
+    data object ListeningAge : DeckSlide
     data object SummaryPoster : DeckSlide
 }
 
@@ -155,6 +159,15 @@ internal object ReplayShareSelection {
         this.slide = slide
         this.artistIndex = artistIndex
         this.genreIndex = genreIndex
+    }
+
+    @Volatile
+    var pendingStartSlide: DeckSlide? = null
+
+    fun consumePendingStart(): DeckSlide? {
+        val next = pendingStartSlide
+        pendingStartSlide = null
+        return next
     }
 
     fun clear() {
@@ -258,10 +271,15 @@ internal fun buildDeckSlides(summary: ReplaySummary): List<DeckSlide> = buildLis
     if (summary.albums.size >= 2) add(DeckSlide.TopAlbumsList)
     if (summary.genres.isNotEmpty() || summary.artists.isNotEmpty()) add(DeckSlide.TopGenres)
     if (summary.hourOfDay.any { it > 0L } || summary.busiestDay != null) add(DeckSlide.ListeningRhythm)
+    if (summary.songs.isNotEmpty()) add(DeckSlide.ListeningAge)
     add(DeckSlide.SummaryPoster)
 }
 
 internal fun initialSlideIndexFor(slides: List<DeckSlide>, start: ReplayStoryPage): Int {
+    ReplayShareSelection.consumePendingStart()?.let { hinted ->
+        val idx = slides.indexOf(hinted)
+        if (idx >= 0) return idx
+    }
     val target = when (start) {
         ReplayStoryPage.INTRO -> slides.indexOfFirst { it is DeckSlide.Welcome }
         ReplayStoryPage.MINUTES -> slides.indexOfFirst { it is DeckSlide.ListeningTime }
@@ -285,6 +303,7 @@ internal fun DeckSlide.toStoryPage(): ReplayStoryPage = when (this) {
     is DeckSlide.AlbumVinylReveal, DeckSlide.TopAlbumsList -> ReplayStoryPage.ALBUMS
     DeckSlide.TopGenres -> ReplayStoryPage.GENRES
     DeckSlide.ListeningRhythm -> ReplayStoryPage.HABITS
+    DeckSlide.ListeningAge -> ReplayStoryPage.HABITS
     DeckSlide.SummaryPoster -> ReplayStoryPage.SUMMARY
 }
 
@@ -2280,6 +2299,242 @@ internal fun ListeningRhythmSlide(
     }
 }
 
+// ── Slide 12.5: Listening Age (Playtime-Weighted Musical Era) ───────────────
+
+@Composable
+internal fun ListeningAgeSlide(
+    summary: ReplaySummary,
+    labels: PeriodLabels,
+    ageProfile: ListeningAgeProfile?,
+    forShare: Boolean = false,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
+            .padding(
+                top = if (forShare) 38.dp else 74.dp,
+                bottom = if (forShare) 54.dp else 94.dp,
+                start = 24.dp,
+                end = 24.dp,
+            ),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        if (ageProfile == null) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlass(RoundedCornerShape(28.dp))
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "LISTENING AGE · ${labels.eyebrowLabel}",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.4.sp,
+                        color = Color.White.copy(alpha = 0.56f),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Calculating your era…",
+                        fontFamily = ReplayHeavyFont,
+                        fontWeight = FontWeight.W900,
+                        fontSize = 26.sp,
+                        letterSpacing = (-0.7).sp,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Matching release years across your top tracks to calculate your musical listening age.",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W400,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = Color.White.copy(alpha = 0.68f),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        } else {
+            Column(Modifier.padding(top = 8.dp)) {
+                Text(
+                    text = "LISTENING AGE · ${labels.eyebrowLabel}",
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W700,
+                    fontSize = 11.5.sp,
+                    letterSpacing = 1.4.sp,
+                    color = Color.White.copy(alpha = 0.58f),
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = ageProfile.age.toString(),
+                        fontFamily = ReplayHeavyFont,
+                        fontWeight = FontWeight.W900,
+                        fontSize = 84.sp,
+                        lineHeight = 76.sp,
+                        letterSpacing = (-3.0).sp,
+                        color = Color.White,
+                    )
+                    Text(
+                        text = "years old",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 21.sp,
+                        color = Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.padding(bottom = 12.dp),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .liquidGlass(RoundedCornerShape(999.dp))
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = ageProfile.eraTitle,
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 13.sp,
+                        color = Color.White,
+                    )
+                    Text(
+                        text = "·  Avg ${ageProfile.averageYear}",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W500,
+                        fontSize = 12.5.sp,
+                        color = Color.White.copy(alpha = 0.68f),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = ageProfile.eraDescription,
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W400,
+                    fontSize = 14.5.sp,
+                    lineHeight = 20.sp,
+                    color = Color.White.copy(alpha = 0.70f),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Decade Breakdown Liquid-Glass Card
+                if (ageProfile.decades.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(RoundedCornerShape(26.dp))
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Your Sound by Decade",
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W700,
+                                fontSize = 13.5.sp,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = "Peak ${ageProfile.peakDecade}s",
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W600,
+                                fontSize = 12.sp,
+                                color = Color.White.copy(alpha = 0.65f),
+                            )
+                        }
+                        ageProfile.decades.forEach { d ->
+                            val isPeak = d.decade == ageProfile.peakDecade
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = d.label,
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W700,
+                                    fontSize = 12.5.sp,
+                                    color = if (isPeak) Color.White else Color.White.copy(alpha = 0.62f),
+                                    modifier = Modifier.width(34.dp),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.12f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(d.fraction.coerceIn(0.05f, 1f))
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (isPeak) Color.White else Color.White.copy(alpha = 0.45f)),
+                                    )
+                                }
+                                Text(
+                                    text = "${d.percent}%",
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W600,
+                                    fontSize = 12.sp,
+                                    color = if (isPeak) Color.White else Color.White.copy(alpha = 0.58f),
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(36.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Oldest & Newest Track Tiles
+                val oldest = ageProfile.oldestTrack
+                val newest = ageProfile.newestTrack
+                if (oldest != null && newest != null && oldest.first.videoId != newest.first.videoId) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                        GlassStatTile(
+                            value = oldest.second.toString(),
+                            label = "Oldest · ${oldest.first.title}",
+                            modifier = Modifier.weight(1f),
+                            valueSize = 20.dp,
+                        )
+                        GlassStatTile(
+                            value = newest.second.toString(),
+                            label = "Newest · ${newest.first.title}",
+                            modifier = Modifier.weight(1f),
+                            valueSize = 20.dp,
+                        )
+                    }
+                } else if (oldest != null) {
+                    GlassStatTile(
+                        value = oldest.second.toString(),
+                        label = "Defining track · ${oldest.first.title}",
+                        modifier = Modifier.fillMaxWidth(),
+                        valueSize = 20.dp,
+                    )
+                }
+            }
+        }
+    }
+}
+
 // ── Slide 13: Apple Music Replay Poster Summary ─────────────────────────────
 
 @Composable
@@ -2546,6 +2801,7 @@ internal fun ReplayDeckShareCard(
                 artistForGenre?.artworkUrl ?: topSongArt
             }
             DeckSlide.ListeningRhythm -> summary.albums.firstOrNull()?.artworkUrl ?: topSongArt
+            DeckSlide.ListeningAge -> computeListeningAge(summary)?.peakEraSong?.thumbnailUrl ?: topSongArt
         }
     }
 
@@ -2658,6 +2914,12 @@ internal fun ReplayDeckShareCard(
                 forShare = true,
             )
             DeckSlide.ListeningRhythm -> ListeningRhythmSlide(summary, labels, forShare = true)
+            DeckSlide.ListeningAge -> ListeningAgeSlide(
+                summary = summary,
+                labels = labels,
+                ageProfile = remember(summary) { computeListeningAge(summary) },
+                forShare = true,
+            )
             DeckSlide.Welcome, DeckSlide.SummaryPoster -> SummaryPosterSlide(summary, labels, forShare = true)
         }
 
