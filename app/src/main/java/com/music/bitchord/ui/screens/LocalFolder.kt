@@ -1,4 +1,3 @@
-";ca42e22a-c0d3-4cb3-91f7-e5aa825b4883]633;C=== LocalFolder.kt ===
 package com.music.bitchord.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
