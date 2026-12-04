@@ -2643,6 +2643,7 @@ private fun BitChordApp(
     // The story has its own soundtrack: whatever was playing stops for it, and
     // stays stopped after, rather than coming back in under the last card.
     LaunchedEffect(yearStoryOpen) { if (yearStoryOpen) controller?.pause() }
+    LaunchedEffect(replayStory) { if (replayStory != null) controller?.pause() }
     val replayCards = remember(replay.summary) {
         replay.summary?.takeUnless { it.isEmpty }?.cards(context).orEmpty()
     }
