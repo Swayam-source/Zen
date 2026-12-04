@@ -290,15 +290,29 @@ fun BrowseActionsMenu(
                 }
             }
             if (onDeleteDownload != null) {
+                val deleteLabel = when (target.type) {
+                    BrowseType.PLAYLIST -> "Delete downloaded playlist"
+                    BrowseType.ALBUM -> "Delete downloaded album"
+                    else -> stringResource(R.string.delete_download)
+                }
+                val confirmLabel = when (target.type) {
+                    BrowseType.PLAYLIST -> "Delete downloaded playlist “${target.title}”? Tap again to confirm."
+                    BrowseType.ALBUM -> "Delete downloaded album “${target.title}”? Tap again to confirm."
+                    else -> stringResource(R.string.delete_download_confirmation, target.title)
+                }
                 if (confirmingDeleteDownload) {
                     ActionRow(
                         icon = SfIcons.Trash,
-                        label = stringResource(R.string.delete_download_confirmation, target.title),
+                        label = confirmLabel,
                         tint = MaterialTheme.colorScheme.error,
                         onClick = onDeleteDownload,
                     )
                 } else {
-                    ActionRow(SfIcons.Trash, stringResource(R.string.delete_download)) {
+                    ActionRow(
+                        icon = SfIcons.Trash,
+                        label = deleteLabel,
+                        tint = MaterialTheme.colorScheme.error,
+                    ) {
                         confirmingDeleteDownload = true
                     }
                 }

@@ -1,3 +1,4 @@
+";ca42e22a-c0d3-4cb3-91f7-e5aa825b4883]633;C=== LocalGroups.kt ===
 package com.music.bitchord.data
 
 import com.music.bitchord.data.model.BrowseType
@@ -123,12 +124,29 @@ object LocalGroups {
      * Releases lead within their own alphabetical run rather than being sorted
      * together, because a tag grouping is a guess and a recorded release is not.
      */
+    /** Downloaded playlists, each opening as its own offline playlist page. */
+    fun playlistsOf(collections: List<DownloadedCollection>): List<LocalGroup> =
+        collections
+            .filter { it.playlist }
+            .map { collection ->
+                LocalGroup(
+                    browseId = Downloads.pageIdFor(collection.id),
+                    title = collection.title,
+                    subtitle = collection.subtitle,
+                    thumbnailUrl = collection.thumbnailUrl,
+                    type = BrowseType.PLAYLIST,
+                    songs = collection.songs,
+                    downloadId = collection.id,
+                )
+            }
+            .sortedBy { it.title.lowercase(Locale.ROOT) }
+
     fun albumsOf(
         folderId: String,
         songs: List<Song>,
         collections: List<DownloadedCollection>,
     ): List<LocalGroup> {
-        val asked = collections.map { collection ->
+        val asked = collections.filterNot { it.playlist }.map { collection ->
             LocalGroup(
                 browseId = Downloads.pageIdFor(collection.id),
                 title = collection.title,

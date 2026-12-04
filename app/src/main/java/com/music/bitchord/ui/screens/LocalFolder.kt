@@ -1,3 +1,4 @@
+";ca42e22a-c0d3-4cb3-91f7-e5aa825b4883]633;C=== LocalFolder.kt ===
 package com.music.bitchord.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -35,8 +36,10 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,11 +48,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -178,15 +185,36 @@ enum class LocalFolderTab {
  * share tracks, so inferring an album's selection from track ids made one held
  * playlist appear to select unrelated albums.
  */
+internal val LocalFolder.isDownloadsFolder: Boolean
+    get() = onDelete != null && onDownload == null && onRemoveFromCache == null
+
+internal val LocalFolder.effectiveTabs: List<LocalFolderTab>
+    get() = if (isDownloadsFolder) {
+        listOf(LocalFolderTab.PLAYLISTS, LocalFolderTab.SONGS, LocalFolderTab.ARTISTS, LocalFolderTab.ALBUMS)
+    } else {
+        tabs
+    }
+
 @Stable
 class LocalFolderState {
     var tab by mutableStateOf(LocalFolderTab.SONGS)
+    internal var userPickedTab by mutableStateOf(false)
+    internal var showPlaylistSongs by mutableStateOf(false)
 
     var selectedIds by mutableStateOf<Set<String>>(emptySet())
         private set
     var selectedGroups by mutableStateOf<Set<String>>(emptySet())
         private set
     val selecting: Boolean get() = selectedIds.isNotEmpty()
+
+    internal fun pickTab(next: LocalFolderTab) {
+        userPickedTab = true
+        tab = next
+    }
+
+    internal fun setInitialTab(next: LocalFolderTab) {
+        if (!userPickedTab) tab = next
+    }
 
     fun select(song: Song) {
         selectedIds = selectedIds + song.videoId
@@ -234,16 +262,30 @@ fun rememberLocalFolderGroups(
     tab: LocalFolderTab,
     songs: List<Song>,
     query: String,
-): List<LocalGroup> = remember(browseId, tab, songs, folder.collections, folder.playlists, query) {
-    fun LocalGroup.matches() = query.isBlank() ||
-        title.contains(query, ignoreCase = true) ||
-        subtitle.contains(query, ignoreCase = true)
-    when (tab) {
-        LocalFolderTab.SONGS -> emptyList()
-        LocalFolderTab.ARTISTS -> LocalGroups.artistsOf(browseId, songs).filter { it.matches() }
-        LocalFolderTab.ALBUMS -> LocalGroups.albumsOf(browseId, songs, folder.collections).filter { it.matches() }
-        LocalFolderTab.PLAYLISTS -> folder.playlists.filter { it.matches() }
-        LocalFolderTab.FOLDERS -> LocalGroups.foldersOf(browseId, songs).filter { it.matches() }
+): List<LocalGroup> {
+    val hasDownloadedPlaylists = remember(folder.collections, folder.isDownloadsFolder) {
+        folder.isDownloadsFolder && folder.collections.any { it.playlist }
+    }
+    LaunchedEffect(browseId, hasDownloadedPlaylists) {
+        if (folder.isDownloadsFolder && hasDownloadedPlaylists) {
+            folder.state.setInitialTab(LocalFolderTab.PLAYLISTS)
+        }
+    }
+    return remember(browseId, tab, songs, folder.collections, folder.playlists, query, folder.isDownloadsFolder) {
+        fun LocalGroup.matches() = query.isBlank() ||
+            title.contains(query, ignoreCase = true) ||
+            subtitle.contains(query, ignoreCase = true)
+        when (tab) {
+            LocalFolderTab.SONGS -> emptyList()
+            LocalFolderTab.ARTISTS -> LocalGroups.artistsOf(browseId, songs).filter { it.matches() }
+            LocalFolderTab.ALBUMS -> LocalGroups.albumsOf(browseId, songs, folder.collections).filter { it.matches() }
+            LocalFolderTab.PLAYLISTS -> if (folder.isDownloadsFolder) {
+                LocalGroups.playlistsOf(folder.collections).filter { it.matches() }
+            } else {
+                folder.playlists.filter { it.matches() }
+            }
+            LocalFolderTab.FOLDERS -> LocalGroups.foldersOf(browseId, songs).filter { it.matches() }
+        }
     }
 }
 
@@ -269,14 +311,52 @@ internal fun LazyListScope.localFolderItems(
     onSongLongPress: (Song) -> Unit,
     onSongSwipe: (Song) -> Unit,
 ) {
-    val tabs = folder.tabs
+    val tabs = folder.effectiveTabs
+    val playlistCollections = if (folder.isDownloadsFolder) {
+        folder.collections.filter { it.playlist }
+    } else {
+        emptyList()
+    }
+    val playlistSongIds = if (playlistCollections.isNotEmpty()) {
+        playlistCollections.flatMapTo(HashSet()) { c -> c.songs.map { it.videoId } }
+    } else {
+        emptySet()
+    }
+    val playlistSongUris = if (playlistCollections.isNotEmpty()) {
+        playlistCollections.flatMapTo(HashSet()) { c -> c.songs.mapNotNull { it.localUri } }
+    } else {
+        emptySet()
+    }
+    val standaloneSongs = if (folder.isDownloadsFolder && playlistCollections.isNotEmpty()) {
+        songs.filterNot { it.videoId in playlistSongIds || (it.localUri != null && it.localUri in playlistSongUris) }
+    } else {
+        songs
+    }
+    val hidePlaylistTracks = folder.isDownloadsFolder &&
+        playlistCollections.isNotEmpty() &&
+        query.isBlank() &&
+        !state.showPlaylistSongs
+    val visibleSongs = if (hidePlaylistTracks) standaloneSongs else songs
+    val hiddenPlaylistSongCount = (songs.size - standaloneSongs.size).coerceAtLeast(0)
+
     item(key = "folder-tabs") {
         SegmentedControl(
             options = tabs.map { it.label() },
             selectedIndex = tabs.indexOf(state.tab).coerceAtLeast(0),
-            onSelect = { state.tab = tabs[it] },
-            modifier = Modifier.padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 14.dp),
+            onSelect = { state.pickTab(tabs[it]) },
+            modifier = Modifier.padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 12.dp),
         )
+    }
+
+    if (folder.isDownloadsFolder && (songs.isNotEmpty() || folder.collections.isNotEmpty()) && !state.selecting) {
+        item(key = "downloads-bulk-bar") {
+            DownloadsBulkActionsBar(
+                playlistCount = playlistCollections.size,
+                songCount = songs.size,
+                palette = palette,
+                onClearedSelection = state::clear,
+            )
+        }
     }
 
     // Ahead of the list rather than in the top bar: making a playlist is the
@@ -292,7 +372,7 @@ internal fun LazyListScope.localFolderItems(
 
     val grid = folder.viewType == LibraryViewType.GRID
     val empty = when (state.tab) {
-        LocalFolderTab.SONGS -> songs.isEmpty()
+        LocalFolderTab.SONGS -> visibleSongs.isEmpty() && (!hidePlaylistTracks || hiddenPlaylistSongCount == 0)
         else -> groups.isEmpty()
     }
     if (empty) {
@@ -300,6 +380,8 @@ internal fun LazyListScope.localFolderItems(
             MessageState(
                 if (query.isNotBlank()) {
                     stringResource(R.string.nothing_matches, query)
+                } else if (state.tab == LocalFolderTab.PLAYLISTS && folder.isDownloadsFolder) {
+                    "No downloaded playlists yet"
                 } else if (state.tab == LocalFolderTab.ALBUMS) {
                     stringResource(R.string.no_local_albums)
                 } else if (state.tab == LocalFolderTab.FOLDERS) {
@@ -315,7 +397,7 @@ internal fun LazyListScope.localFolderItems(
     // Downloads redefines the hold as "select", so the ⋮ has to carry the
     // actions sheet itself or the page loses it.
     val songClick: (Int) -> Unit = { index ->
-        if (state.selecting) state.toggle(songs[index]) else onSongClick(songs, index)
+        if (state.selecting) state.toggle(visibleSongs[index]) else onSongClick(visibleSongs, index)
     }
     val songHold: (Song) -> Unit = { song ->
         if (folder.selectable) state.select(song) else onSongLongPress(song)
@@ -327,43 +409,57 @@ internal fun LazyListScope.localFolderItems(
         if (folder.selectable && group.type != BrowseType.OTHER) state.select(group) else folder.onGroupLongPress(group)
     }
 
-    val isCurrentRow = playingRowMatcher(songs, currentSong)
+    val isCurrentRow = playingRowMatcher(visibleSongs, currentSong)
     when (state.tab) {
-        LocalFolderTab.SONGS -> if (grid) {
-            gridRows(songs.indices.toList(), columns, key = { "song-${songs[it].videoId}-$it" }) { index ->
-                val song = songs[index]
-                SongGridCard(
-                    song = song,
-                    selected = song.videoId in state.selectedIds,
-                    isCurrent = isCurrentRow(song),
-                    isPlaying = isCurrentRow(song) && isPlaying,
-                    palette = palette,
-                    onClick = { songClick(index) },
-                    onLongPress = { songHold(song) },
-                )
+        LocalFolderTab.SONGS -> {
+            if (grid) {
+                gridRows(visibleSongs.indices.toList(), columns, key = { "song-${visibleSongs[it].videoId}-$it" }) { index ->
+                    val song = visibleSongs[index]
+                    SongGridCard(
+                        song = song,
+                        selected = song.videoId in state.selectedIds,
+                        isCurrent = isCurrentRow(song),
+                        isPlaying = isCurrentRow(song) && isPlaying,
+                        palette = palette,
+                        onClick = { songClick(index) },
+                        onLongPress = { songHold(song) },
+                    )
+                }
+            } else {
+                itemsIndexed(visibleSongs, key = { index, song -> "song-${song.videoId}-$index" }) { index, song ->
+                    SongRow(
+                        song = song,
+                        selected = song.videoId in state.selectedIds,
+                        isCurrent = isCurrentRow(song),
+                        isPlaying = isCurrentRow(song) && isPlaying,
+                        searchPlayingStyle = true,
+                        activeTint = palette.accent,
+                        subtitleColor = palette.onBackgroundVariant,
+                        rowBackground = Color.Transparent,
+                        // Every row here is on the device already.
+                        downloadedTint = null,
+                        onClick = { songClick(index) },
+                        onLongPress = { songHold(song) },
+                        onMore = { onSongLongPress(song) },
+                        onSwipeToQueue = { onSongSwipe(song) },
+                        trailing = folder.onDownload?.let { download ->
+                            { RowDownloadButton(song, palette) { download(listOf(song)) } }
+                        },
+                    )
+                    if (index < visibleSongs.lastIndex) FolderDivider(palette)
+                }
             }
-        } else {
-            itemsIndexed(songs, key = { index, song -> "song-${song.videoId}-$index" }) { index, song ->
-                SongRow(
-                    song = song,
-                    selected = song.videoId in state.selectedIds,
-                    isCurrent = isCurrentRow(song),
-                    isPlaying = isCurrentRow(song) && isPlaying,
-                    searchPlayingStyle = true,
-                    activeTint = palette.accent,
-                    subtitleColor = palette.onBackgroundVariant,
-                    rowBackground = Color.Transparent,
-                    // Every row here is on the device already.
-                    downloadedTint = null,
-                    onClick = { songClick(index) },
-                    onLongPress = { songHold(song) },
-                    onMore = { onSongLongPress(song) },
-                    onSwipeToQueue = { onSongSwipe(song) },
-                    trailing = folder.onDownload?.let { download ->
-                        { RowDownloadButton(song, palette) { download(listOf(song)) } }
-                    },
-                )
-                if (index < songs.lastIndex) FolderDivider(palette)
+            if (folder.isDownloadsFolder && query.isBlank() && hiddenPlaylistSongCount > 0) {
+                item(key = "downloads-playlist-songs-toggle") {
+                    PlaylistTracksGroupedBanner(
+                        hiddenCount = hiddenPlaylistSongCount,
+                        standaloneEmpty = standaloneSongs.isEmpty(),
+                        showingAll = state.showPlaylistSongs,
+                        palette = palette,
+                        onOpenPlaylists = { state.pickTab(LocalFolderTab.PLAYLISTS) },
+                        onToggleShowAll = { state.showPlaylistSongs = !state.showPlaylistSongs },
+                    )
+                }
             }
         }
 
@@ -386,6 +482,11 @@ internal fun LazyListScope.localFolderItems(
                     selected = group.browseId in state.selectedGroups,
                     onClick = groupClick,
                     onLongPress = { groupHold(group) },
+                    onMore = if (!state.selecting && group.downloadId != null) {
+                        { folder.onGroupLongPress(group) }
+                    } else {
+                        null
+                    },
                 )
             }
         } else {
@@ -396,6 +497,11 @@ internal fun LazyListScope.localFolderItems(
                     selected = group.browseId in state.selectedGroups,
                     onClick = groupClick,
                     onLongPress = { groupHold(group) },
+                    onMore = if (!state.selecting && group.downloadId != null) {
+                        { folder.onGroupLongPress(group) }
+                    } else {
+                        null
+                    },
                 )
                 FolderDivider(palette)
             }
@@ -680,6 +786,7 @@ private fun AlbumGridCard(
     /** Handed the group with the cover this card found, so its page opens on the same one. */
     onClick: (LocalGroup) -> Unit,
     onLongPress: () -> Unit,
+    onMore: (() -> Unit)? = null,
 ) {
     val art = group.coverArt()
     Column(
@@ -704,6 +811,25 @@ private fun AlbumGridCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+            }
+            if (onMore != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .clickable(onClick = onMore),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.more),
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -732,6 +858,7 @@ private fun AlbumRow(
     selected: Boolean,
     onClick: (LocalGroup) -> Unit,
     onLongPress: () -> Unit,
+    onMore: (() -> Unit)? = null,
 ) {
     val art = group.coverArt()
     val shape = RoundedCornerShape(8.dp)
@@ -744,7 +871,7 @@ private fun AlbumRow(
                 onLongClick = onLongPress,
                 liftPadding = PaddingValues(horizontal = PAGE_GUTTER),
             )
-            .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
+            .padding(start = PAGE_GUTTER, end = if (onMore != null) 8.dp else PAGE_GUTTER, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(52.dp).clip(shape).thumbnailBorder(shape)) {
@@ -765,7 +892,18 @@ private fun AlbumRow(
             palette = palette,
             modifier = Modifier.weight(1f),
         )
-        TrailingGlyph(selected = selected, palette = palette)
+        if (onMore != null && !selected) {
+            IconButton(onClick = onMore) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = stringResource(R.string.more),
+                    tint = palette.onBackgroundVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        } else {
+            TrailingGlyph(selected = selected, palette = palette)
+        }
     }
 }
 
@@ -814,6 +952,8 @@ internal fun LocalFolderSelectionBar(
     songs: List<Song>,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val count = state.selectedIds.size
     val allSelected = songs.isNotEmpty() && songs.all { it.videoId in state.selectedIds }
     fun chosen() = songs.filter { it.videoId in state.selectedIds }.also { state.clear() }
@@ -875,7 +1015,19 @@ internal fun LocalFolderSelectionBar(
                 label = stringResource(R.string.delete),
                 color = DESTRUCTIVE,
                 enabled = count > 0,
-                onClick = { delete(chosen()) },
+                onClick = {
+                    val collectionIds = state.selectedGroups.mapNotNull { Downloads.recordIdOf(it) }
+                    val selectedSongs = chosen()
+                    if (collectionIds.isNotEmpty()) {
+                        scope.launch {
+                            collectionIds.forEach { id -> Downloads.deleteCollection(context, id) }
+                            val remaining = selectedSongs.filter { it.videoId in Downloads.saved.value }
+                            if (remaining.isNotEmpty()) delete(remaining)
+                        }
+                    } else {
+                        delete(selectedSongs)
+                    }
+                },
             )
         }
         TextButton(onClick = state::clear) { Text(stringResource(R.string.cancel)) }
@@ -961,4 +1113,139 @@ internal fun LocalMusicSort.localizedLabel(): String = when (this) {
     LocalMusicSort.TITLE_DESC -> stringResource(R.string.sort_title_descending)
     LocalMusicSort.DATE_ADDED -> stringResource(R.string.sort_date_added)
     LocalMusicSort.DATE_MODIFIED -> stringResource(R.string.sort_date_modified)
+}
+
+@Composable
+private fun DownloadsBulkActionsBar(
+    playlistCount: Int,
+    songCount: Int,
+    palette: ArtworkPalette,
+    onClearedSelection: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var confirmingDeleteAll by remember { mutableStateOf(false) }
+
+    val summaryText = buildList {
+        if (playlistCount > 0) {
+            add(if (playlistCount == 1) "1 playlist" else "$playlistCount playlists")
+        }
+        if (songCount > 0) {
+            add(pluralStringResource(R.plurals.song_count_plural, songCount, songCount))
+        }
+    }.joinToString(" · ")
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = summaryText,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.onBackgroundVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(10.dp))
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(DESTRUCTIVE.copy(alpha = 0.14f))
+                .clickable { confirmingDeleteAll = true }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Delete,
+                contentDescription = null,
+                tint = DESTRUCTIVE,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = "Delete all",
+                style = MaterialTheme.typography.labelMedium,
+                color = DESTRUCTIVE,
+            )
+        }
+    }
+
+    if (confirmingDeleteAll) {
+        AlertDialog(
+            onDismissRequest = { confirmingDeleteAll = false },
+            title = { Text("Delete all downloads?") },
+            text = {
+                Text("Remove all downloaded songs and playlists from this device? Active downloads will also be cancelled.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingDeleteAll = false
+                        onClearedSelection()
+                        scope.launch { Downloads.deleteAll(context) }
+                    },
+                ) {
+                    Text("Delete all", color = DESTRUCTIVE)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingDeleteAll = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun PlaylistTracksGroupedBanner(
+    hiddenCount: Int,
+    standaloneEmpty: Boolean,
+    showingAll: Boolean,
+    palette: ArtworkPalette,
+    onOpenPlaylists: () -> Unit,
+    onToggleShowAll: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = PAGE_GUTTER,
+                vertical = if (standaloneEmpty && !showingAll) 32.dp else 14.dp,
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (!showingAll) {
+            Text(
+                text = if (standaloneEmpty) {
+                    "All $hiddenCount downloaded songs are organized inside their playlists."
+                } else {
+                    "$hiddenCount more songs are organized inside your Playlists tab."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.onBackgroundVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onOpenPlaylists) {
+                    Text("View Playlists", color = palette.accent)
+                }
+                TextButton(onClick = onToggleShowAll) {
+                    Text("Show all songs", color = palette.onBackgroundVariant)
+                }
+            }
+        } else {
+            TextButton(onClick = onToggleShowAll) {
+                Text("Hide songs from playlists", color = palette.onBackgroundVariant)
+            }
+        }
+    }
 }

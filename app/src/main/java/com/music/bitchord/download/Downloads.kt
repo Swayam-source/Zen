@@ -401,12 +401,45 @@ object Downloads {
         return null
     }
 
-    /** Delete the file saved for [videoId] and forget it. */
+    /** Delete the file saved for [videoId] and forget every alias pointing at it. */
     suspend fun delete(context: Context, videoId: String): Boolean = withContext(Dispatchers.IO) {
-        val uri = _saved.value[videoId]?.toUri() ?: return@withContext false
-        val deleted = DownloadStore.delete(context, uri)
-        forget(videoId)
+        val uriString = _saved.value[videoId] ?: _savedMetadata.value[videoId]?.uri ?: return@withContext false
+        val deleted = DownloadStore.delete(context, uriString.toUri())
+        val aliases = buildSet {
+            add(videoId)
+            _saved.value.forEach { (k, v) -> if (v == uriString) add(k) }
+            _savedMetadata.value.forEach { (k, v) -> if (v.uri == uriString) add(k) }
+        }
+        record(saved = { it - aliases }, meta = { it - aliases })
         deleted
+    }
+
+    /**
+     * Cancel every queued or running download, delete every downloaded audio file
+     * from disk, and clear all saved download & playlist collection records.
+     */
+    suspend fun deleteAll(context: Context): Int = withContext(Dispatchers.IO) {
+        _active.value.keys.toList().forEach(::cancel)
+        DownloadSession.clear()
+        fromCache.clear()
+        _requested.value = emptyMap()
+
+        if (com.music.bitchord.data.YtMusicRepository.LIKED_MUSIC in _collections.value) {
+            AppSettings.setDownloadLikedSongs(false)
+        }
+
+        val uniqueUris = buildSet {
+            addAll(_saved.value.values)
+            _savedMetadata.value.values.forEach { add(it.uri) }
+        }
+        var deletedCount = 0
+        uniqueUris.forEach { uriString ->
+            if (DownloadStore.delete(context, uriString.toUri())) deletedCount++
+        }
+
+        record(saved = { emptyMap() }, meta = { emptyMap() })
+        recordCollections { emptyMap() }
+        deletedCount
     }
 
     private fun forget(videoId: String) {
@@ -473,7 +506,7 @@ object Downloads {
                 thumbnailUrl = existing?.thumbnailUrl?.takeIf(::isLocalArtwork)
                     ?: target.thumbnailUrl
                     ?: existing?.thumbnailUrl,
-                playlist = target.playlist,
+                playlist = target.playlist || isPlaylistBrowseId(target.id),
                 // A release fetched in pages can be downloaded twice from two
                 // different depths of the same page, so the two asks are merged
                 // rather than the second replacing the first — but the new order
@@ -518,12 +551,24 @@ object Downloads {
         // the next check fetch every one of them again. Taking them off the
         // device says the listener no longer wants that, so it ends here.
         if (id == com.music.bitchord.data.YtMusicRepository.LIKED_MUSIC) AppSettings.setDownloadLikedSongs(false)
+        val exclusive = tracksOnlyIn(id, _collections.value, _saved.value)
+        exclusive.forEach { videoId ->
+            if (videoId in _active.value) cancel(videoId)
+        }
         var any = false
-        tracksOnlyIn(id, _collections.value, _saved.value)
-            .forEach { videoId -> if (delete(context, videoId)) any = true }
+        exclusive.forEach { videoId -> if (delete(context, videoId)) any = true }
         forgetCollection(id)
         return any
     }
+
+    /** Recognizes playlist browse IDs even when a caller passed BrowseType.OTHER. */
+    internal fun isPlaylistBrowseId(id: String): Boolean =
+        id.startsWith("VL") ||
+            id.startsWith("PL") ||
+            id.startsWith("RDCLAK") ||
+            id.startsWith("RDAMPL") ||
+            id == "LM" ||
+            id.startsWith("sp_local_")
 
     /**
      * The tracks of release [id] whose file no other release lists.
@@ -629,7 +674,7 @@ object Downloads {
                         title = record.title,
                         subtitle = record.subtitle,
                         thumbnailUrl = record.thumbnailUrl ?: tracks.firstNotNullOfOrNull { it.thumbnailUrl },
-                        playlist = record.playlist,
+                        playlist = record.playlist || isPlaylistBrowseId(record.id),
                         songs = tracks,
                     )
                 }
