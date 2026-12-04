@@ -584,6 +584,101 @@ object Downloads {
         return any
     }
 
+    private fun normalizeCollectionKey(id: String): String =
+        id.removePrefix(PLAYLIST_PREFIX).removePrefix("VL")
+
+    /** Finds the stored collection key matching [browseId] regardless of VL / local:playlist: prefixes. */
+    private fun findCollectionId(browseId: String): String? {
+        val current = _collections.value
+        if (browseId in current) return browseId
+        val norm = normalizeCollectionKey(browseId)
+        if (norm.isEmpty()) return null
+        return current.keys.firstOrNull { normalizeCollectionKey(it) == norm }
+    }
+
+    /**
+     * When songs are added to an original playlist that has already been downloaded,
+     * append them to its downloaded playlist record and start downloading any tracks
+     * not already on this device.
+     */
+    fun syncAddedToPlaylist(context: Context, browseId: String, songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val collectionId = findCollectionId(browseId) ?: return
+        val record = _collections.value[collectionId] ?: return
+        val uniqueSongs = songs.distinctBy { it.videoId }
+        val incomingIds = uniqueSongs.map { it.videoId }
+
+        recordCollections { current ->
+            val cur = current[collectionId] ?: return@recordCollections current
+            val merged = (cur.videoIds + incomingIds).distinct()
+            if (merged == cur.videoIds) current
+            else current + (collectionId to cur.copy(videoIds = merged))
+        }
+
+        val savedNow = _saved.value
+        val coverFallback = record.thumbnailUrl?.takeIf { it.startsWith("http") }
+        val toDownload = uniqueSongs
+            .filter { it.videoId !in savedNow }
+            .map { song ->
+                if (song.thumbnailUrl.isNullOrBlank() && coverFallback != null) {
+                    song.copy(thumbnailUrl = coverFallback)
+                } else {
+                    song
+                }
+            }
+        if (toDownload.isEmpty()) return
+
+        toDownload.forEach { enqueue(context, it, record.title) }
+        markRequested(collectionId, toDownload.map { it.videoId })
+        Log.d(TAG, "auto-downloading ${toDownload.size} track(s) added to downloaded playlist '${record.title}'")
+    }
+
+    /**
+     * When a song is removed from an original playlist that has been downloaded,
+     * drop it from the downloaded playlist record, cancel any in-flight download,
+     * and delete its file from disk unless another downloaded playlist or album
+     * still includes it.
+     */
+    suspend fun syncRemovedFromPlaylist(context: Context, browseId: String, videoId: String) {
+        val collectionId = findCollectionId(browseId) ?: return
+        val record = _collections.value[collectionId] ?: return
+        val savedNow = _saved.value
+        val targetUri = savedNow[videoId]
+        val matchingIds = record.videoIds.filter { id ->
+            id == videoId || (targetUri != null && savedNow[id] == targetUri)
+        }.distinct()
+        if (matchingIds.isEmpty()) return
+
+        recordCollections { current ->
+            val cur = current[collectionId] ?: return@recordCollections current
+            val updated = cur.videoIds.filterNot { it in matchingIds }
+            if (updated.isEmpty()) current - collectionId
+            else current + (collectionId to cur.copy(videoIds = updated))
+        }
+
+        val otherIds = _collections.value.values
+            .filter { it.id != collectionId }
+            .flatMapTo(HashSet()) { it.videoIds }
+        val otherUris = otherIds.mapNotNullTo(HashSet()) { _saved.value[it] }
+        val stillUsedElsewhere = matchingIds.any { it in otherIds } ||
+            (targetUri != null && targetUri in otherUris)
+
+        if (stillUsedElsewhere) {
+            Log.d(TAG, "kept download for $videoId (still in another downloaded collection)")
+            return
+        }
+
+        matchingIds.forEach { id ->
+            if (id in _active.value) cancel(id)
+        }
+        matchingIds.forEach { id ->
+            if (id in _saved.value || id in _savedMetadata.value) {
+                delete(context, id)
+            }
+        }
+        Log.d(TAG, "auto-deleted download for $videoId removed from playlist '${record.title}'")
+    }
+
     /** Recognizes playlist browse IDs even when a caller passed BrowseType.OTHER. */
     internal fun isPlaylistBrowseId(id: String): Boolean =
         id.startsWith("VL") ||

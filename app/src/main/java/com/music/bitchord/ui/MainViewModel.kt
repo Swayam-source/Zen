@@ -1080,6 +1080,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             chunk.forEach { song ->
                                 appendToOpenPlaylist(playlist.browseId, song, returned[song.videoId])
                             }
+                            Downloads.syncAddedToPlaylist(getApplication(), playlist.browseId, chunk)
                         },
                         onFailure = { failedCount += chunk.size },
                     )
@@ -1104,6 +1105,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // reachable from a row's own menu on it — so the track goes
                 // into it for the same reason [addSuggestedSong] does.
                 appendToOpenPlaylist(playlist.browseId, song, added[song.videoId])
+                Downloads.syncAddedToPlaylist(getApplication(), playlist.browseId, listOf(song))
                 AddOutcome.ADDED
             },
             onFailure = { AddOutcome.FAILED },
@@ -1312,6 +1314,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         }
                     }
+                    val remaining = (_detailStack.value.firstOrNull { it.browseId == browseId }?.songs as? UiState.Success)?.data
+                    if (remaining == null || remaining.none { it.videoId == song.videoId }) {
+                        Downloads.syncRemovedFromPlaylist(getApplication(), browseId, song.videoId)
+                    }
                 },
                 onFailure = {},
             )
@@ -1353,6 +1359,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     appendToOpenPlaylist(browseId, song, added[song.videoId])
+                    Downloads.syncAddedToPlaylist(getApplication(), browseId, listOf(song))
                 },
                 onFailure = {},
             )

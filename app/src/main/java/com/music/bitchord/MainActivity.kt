@@ -4832,6 +4832,11 @@ private fun BitChordApp(
                         {
                             songActions = null
                             com.music.bitchord.data.spotify.LocalPlaylistStore.removeSong(id, song)
+                            val stillInLocal = com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(id)
+                                ?.songs?.any { it.videoId == song.videoId } == true
+                            if (!stillInLocal) {
+                                scope.launch { Downloads.syncRemovedFromPlaylist(context, id, song.videoId) }
+                            }
                             viewModel.reloadLocalDetail(id)
                         }
                     },
