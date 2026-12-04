@@ -986,9 +986,13 @@ private fun ReleaseHeader(
         modifier = Modifier
             .fillMaxWidth()
             // Clear of the floating bar, which only a full-bleed sleeve runs under.
-            .padding(top = if (bleed) 0.dp else topBarContentPadding(), bottom = 18.dp),
+            .padding(
+                top = if (bleed) 0.dp else topBarContentPadding(),
+                bottom = if (isDownloadsPlaylistsOnly) 10.dp else 18.dp,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        if (!isDownloadsPlaylistsOnly) {
         if (bleed) {
             Box(
                 Modifier
@@ -1089,6 +1093,9 @@ private fun ReleaseHeader(
         }
 
         Spacer(Modifier.height(20.dp))
+        } else {
+            Spacer(Modifier.height(6.dp))
+        }
         Text(
             text = page.title,
             style = MaterialTheme.typography.headlineMedium,

@@ -359,27 +359,20 @@ internal fun LazyListScope.localFolderItems(
         val groupHold: (LocalGroup) -> Unit = { group ->
             if (folder.selectable) state.select(group) else folder.onGroupLongPress(group)
         }
-        items(groups, key = { it.browseId }) { group ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PAGE_GUTTER)
-                    .padding(bottom = 22.dp),
-            ) {
-                AlbumGridCard(
-                    group = group,
-                    palette = palette,
-                    selected = group.browseId in state.selectedGroups,
-                    onClick = groupClick,
-                    onLongPress = { groupHold(group) },
-                    onMore = if (!state.selecting && group.downloadId != null) {
-                        { folder.onGroupLongPress(group) }
-                    } else {
-                        null
-                    },
-                    largeCard = true,
-                )
-            }
+        gridRows(groups, columns, key = { it.browseId }) { group ->
+            AlbumGridCard(
+                group = group,
+                palette = palette,
+                selected = group.browseId in state.selectedGroups,
+                onClick = groupClick,
+                onLongPress = { groupHold(group) },
+                onMore = if (!state.selecting && group.downloadId != null) {
+                    { folder.onGroupLongPress(group) }
+                } else {
+                    null
+                },
+                largeCard = false,
+            )
         }
         return
     }

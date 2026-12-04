@@ -656,16 +656,11 @@ object Downloads {
      * songs: the rule is worth stating on a known folder rather than only on
      * whatever this process happens to have recorded.
      */
-    fun savedReleases(onDisk: Map<String, String> = _saved.value): List<SavedCollection> {
-        if (_collections.value.isEmpty()) return emptyList()
-        return _collections.value.values
-            .filter { record -> record.videoIds.any { it in onDisk } }
-            .map { record ->
-                val cover = resolveCollectionCover(record)
-                if (cover != record.thumbnailUrl) record.copy(thumbnailUrl = cover) else record
-            }
-            .sortedBy { it.title.lowercase(Locale.ROOT) }
-    }
+    /**
+     * Downloaded playlists live inside the Downloads screen rather than
+     * duplicating them in an "On Device" shelf on the Library tab.
+     */
+    fun savedReleases(onDisk: Map<String, String> = _saved.value): List<SavedCollection> = emptyList()
 
     /**
      * The releases at least one of [songs] belongs to, each with its own tracks

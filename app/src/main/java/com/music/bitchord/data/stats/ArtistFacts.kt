@@ -4,7 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.music.bitchord.BuildConfig
+import com.music.bitchord.data.AppleCatalogue
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.canvas.AppleArtistArtRepository
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
@@ -46,6 +48,9 @@ object ArtistFacts {
 
     /** Names already queued this session, so a track on repeat asks once. */
     private val queued = ConcurrentHashMap.newKeySet<String>()
+
+    /** Played track titles per artist to disambiguate same-named Apple Music artists. */
+    private val titleHints = ConcurrentHashMap<String, List<String>>()
 
     private val requests = Channel<String>(Channel.UNLIMITED)
 
@@ -93,10 +98,19 @@ object ArtistFacts {
      * An artist was played or displayed on Replay. Looks them up if their
      * portrait, page, or genres are still missing.
      */
-    fun noticed(artist: String) {
+    /** Whether [artist] still needs a portrait upgrade, browse id, or genre lookup. */
+    fun needsRefresh(artist: String): Boolean {
+        val entry = known[key(artist)] ?: return true
+        return entry.wants()
+    }
+
+    fun noticed(artist: String, sampleTitles: List<String> = emptyList()) {
         if (!ready) return
         val key = key(artist)
         if (key.isEmpty() || key.length > MAX_NAME_LENGTH) return
+        if (sampleTitles.isNotEmpty()) {
+            titleHints[key] = sampleTitles.take(12)
+        }
         val entry = known[key]
         if (entry != null && !entry.wants()) return
         if (!queued.add(key)) return
@@ -105,7 +119,8 @@ object ArtistFacts {
 
     private fun StoredArtist.wants(): Boolean {
         val now = System.currentTimeMillis()
-        val wantsImage = image.isNullOrBlank() && now - cardAt > RETRY_MISS_MS
+        val wantsUpgrade = imageVersion < IMAGE_SCHEMA_VERSION
+        val wantsImage = wantsUpgrade || (image.isNullOrBlank() && now - cardAt > RETRY_MISS_MS)
         val wantsBrowse = browseId.isNullOrBlank() && now - cardAt > TimeUnit.DAYS.toMillis(RETRY_DAYS)
         val wantsGenres = genresAvailable && genres.isEmpty() && now - genresAt > RETRY_MISS_MS
         return wantsImage || wantsBrowse || wantsGenres
@@ -116,7 +131,12 @@ object ArtistFacts {
     private suspend fun worker() {
         for (name in requests) {
             val existing = known[key(name)]
-            if (existing?.image.isNullOrBlank() || existing?.browseId.isNullOrBlank()) {
+            if (
+                existing == null ||
+                existing.image.isNullOrBlank() ||
+                existing.browseId.isNullOrBlank() ||
+                existing.imageVersion < IMAGE_SCHEMA_VERSION
+            ) {
                 runCatching { fetchCard(name) }
                     .onFailure { Log.w(TAG, "Artist lookup failed for $name", it) }
             }
@@ -130,56 +150,93 @@ object ArtistFacts {
     }
 
     /**
-     * Resolves the artist's portrait and browse page.
-     * Uses YouTube Music's own artist avatar first (matching the artist avatar
-     * shown inside the app), and falls back to Apple Music's public artist header
-     * portrait if YouTube Music search misses.
+     * Resolves the artist's hero photo and browse page to match the artist detail page:
+     * 1. Cached Apple Music hero photo (if the artist page was already opened)
+     * 2. Fresh Apple Music artist hero photo (same source as DetailScreen)
+     * 3. YouTube Music artist page banner (DetailScreen's own fallback)
+     * 4. YouTube Music artist search thumbnail
      */
     private suspend fun fetchCard(name: String) {
-        val results = YtMusicRepository.search(name, SearchFilter.ARTISTS).getOrNull()
-            ?.filterIsInstance<SearchResult.Browse>()
-            .orEmpty()
+        val k = key(name)
+        val existing = known[k]
 
-        val targetNorm = normalizeName(name)
-        val hit = results.firstOrNull { it.item.title.equals(name, ignoreCase = true) }?.item
-            ?: results.firstOrNull { normalizeName(it.item.title) == targetNorm }?.item
-            ?: results.firstOrNull()?.item?.takeIf {
-                val cand = normalizeName(it.title)
-                cand.isNotEmpty() && (cand.startsWith(targetNorm) || targetNorm.startsWith(cand))
-            }
-
-        var resolvedImage = hit?.thumbnailUrl?.takeIf { it.isNotBlank() }
-        val resolvedBrowseId = hit?.browseId?.takeIf { it.isNotBlank() }
-
-        if (resolvedImage == null) {
-            resolvedImage = runCatching { fetchAppleArtistPortrait(name) }.getOrNull()
+        var resolvedBrowseId = existing?.browseId?.takeIf { it.isNotBlank() }
+        var searchThumb: String? = null
+        if (resolvedBrowseId == null) {
+            val results = YtMusicRepository.search(name, SearchFilter.ARTISTS).getOrNull()
+                ?.filterIsInstance<SearchResult.Browse>()
+                .orEmpty()
+            val targetNorm = normalizeName(name)
+            val hit = results.firstOrNull { it.item.title.equals(name, ignoreCase = true) }?.item
+                ?: results.firstOrNull { normalizeName(it.item.title) == targetNorm }?.item
+                ?: results.firstOrNull()?.item?.takeIf {
+                    val cand = normalizeName(it.title)
+                    cand.isNotEmpty() && (cand.startsWith(targetNorm) || targetNorm.startsWith(cand))
+                }
+            resolvedBrowseId = hit?.browseId?.takeIf { it.isNotBlank() }
+            searchThumb = hit?.thumbnailUrl?.takeIf { it.isNotBlank() }
         }
 
-        val entry = known[key(name)] ?: StoredArtist(key = key(name))
-        known[key(name)] = entry.copy(
+        val hints = titleHints[k].orEmpty()
+        var resolvedImage = resolvedBrowseId?.let { AppleArtistArtRepository.cached(it)?.heroUrl }
+        if (resolvedImage == null) {
+            resolvedImage = runCatching { fetchAppleArtistPortrait(name, hints) }.getOrNull()
+        }
+        if (resolvedImage == null && resolvedBrowseId != null) {
+            resolvedImage = runCatching {
+                YtMusicRepository.artistPage(resolvedBrowseId).getOrNull()?.thumbnailUrl
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+        if (resolvedImage == null) {
+            resolvedImage = searchThumb
+        }
+
+        val entry = existing ?: StoredArtist(key = k)
+        known[k] = entry.copy(
             image = resolvedImage ?: entry.image,
             browseId = resolvedBrowseId ?: entry.browseId,
             cardAt = System.currentTimeMillis(),
+            imageVersion = IMAGE_SCHEMA_VERSION,
         )
         dirty = true
     }
 
-    private fun fetchAppleArtistPortrait(name: String): String? {
+    private fun fetchAppleArtistPortrait(name: String, sampleTitles: List<String>): String? {
         val searchUrl = "https://itunes.apple.com/search?term=${Uri.encode(name)}&entity=musicArtist&limit=5"
         val searchBody = httpGet(searchUrl, BROWSER_UA) ?: return null
         val results = JSONObject(searchBody).optJSONArray("results") ?: return null
-        val targetNorm = normalizeName(name)
-        var pageUrl: String? = null
+        val targetKey = AppleCatalogue.matchKey(name)
+        val titleKeys = if (sampleTitles.isNotEmpty()) AppleCatalogue.keys(sampleTitles) else emptySet()
+
+        val candidates = mutableListOf<Pair<Long, String>>()
         for (i in 0 until results.length()) {
             val r = results.getJSONObject(i)
             val rName = r.optString("artistName")
-            if (normalizeName(rName) == targetNorm) {
-                pageUrl = r.optString("artistLinkUrl").substringBefore('?').takeIf { it.isNotBlank() }
-                break
-            }
+            if (AppleCatalogue.matchKey(rName) != targetKey) continue
+            val id = r.optLong("artistId").takeIf { it > 0 } ?: continue
+            val url = r.optString("artistLinkUrl").substringBefore('?').takeIf { it.isNotBlank() }
+                ?: "https://music.apple.com/us/artist/$id"
+            candidates += id to url
         }
-        if (pageUrl == null) return null
-        val html = httpGet(pageUrl, BROWSER_UA) ?: return null
+        if (candidates.isEmpty()) return null
+
+        val orderedUrls = buildList {
+            if (titleKeys.isNotEmpty()) {
+                candidates.firstOrNull { (id, _) -> AppleCatalogue.sharesTitles(id, titleKeys) }
+                    ?.let { add(it.second) }
+            }
+            candidates.forEach { (_, url) -> if (url !in this) add(url) }
+        }
+
+        for (pageUrl in orderedUrls) {
+            val html = httpGet(pageUrl, BROWSER_UA) ?: continue
+            val heroUrl = parseAppleHeroUrl(html)
+            if (heroUrl != null) return heroUrl
+        }
+        return null
+    }
+
+    private fun parseAppleHeroUrl(html: String): String? {
         val marker = html.indexOf("id=\"serialized-server-data\"")
         if (marker < 0) return null
         val start = html.indexOf('>', marker) + 1
@@ -190,9 +247,13 @@ object ArtistFacts {
             ?.optJSONObject("dictionary") ?: return null
         val template = hero.optString("url")
         if (template.isBlank() || !template.contains("{w}")) return null
+        val heroW = hero.optInt("width").takeIf { it > 0 } ?: 800
+        val heroH = hero.optInt("height").takeIf { it > 0 } ?: 800
+        val targetW = 800
+        val targetH = ((targetW.toLong() * heroH) / heroW).toInt().coerceIn(400, 1200)
         return template
-            .replace("{w}", "600")
-            .replace("{h}", "600")
+            .replace("{w}", targetW.toString())
+            .replace("{h}", targetH.toString())
             .replace("{c}", "bb")
             .replace("{f}", "jpg")
     }
@@ -318,7 +379,7 @@ object ArtistFacts {
     }
 
     @Serializable
-    private data class Stored(val version: Int = 2, val artists: List<StoredArtist> = emptyList())
+    private data class Stored(val version: Int = 3, val artists: List<StoredArtist> = emptyList())
 
     @Serializable
     data class StoredArtist(
@@ -328,6 +389,7 @@ object ArtistFacts {
         val image: String? = null,
         val browseId: String? = null,
         val cardAt: Long = 0L,
+        val imageVersion: Int = 0,
     )
 
     private const val TAG = "BitChordArtists"
@@ -342,6 +404,7 @@ object ArtistFacts {
     private const val SAVE_INTERVAL_MS = 5_000L
     private const val RETRY_MISS_MS = 5 * 60 * 1_000L
     private const val RETRY_DAYS = 14L
+    private const val IMAGE_SCHEMA_VERSION = 3
 
     private val SPELLINGS = mapOf(
         "randb" to "R&B",

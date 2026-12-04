@@ -854,8 +854,8 @@ object ListeningStats {
                         RankedEntry(
                             title = entry.name,
                             subtitle = entry.sub,
-                            artworkUrl = ArtistFacts.imageFor(entry.name)
-                                ?: bid?.let { AppleArtistArtRepository.cached(it)?.heroUrl }
+                            artworkUrl = bid?.let { AppleArtistArtRepository.cached(it)?.heroUrl }
+                                ?: ArtistFacts.imageFor(entry.name)
                                 ?: entry.art,
                             browseId = bid,
                             ms = ms,
@@ -870,8 +870,8 @@ object ListeningStats {
                         RankedEntry(
                             title = it.name,
                             subtitle = it.sub,
-                            artworkUrl = ArtistFacts.imageFor(it.name)
-                                ?: bid?.let { id -> AppleArtistArtRepository.cached(id)?.heroUrl }
+                            artworkUrl = bid?.let { id -> AppleArtistArtRepository.cached(id)?.heroUrl }
+                                ?: ArtistFacts.imageFor(it.name)
                                 ?: it.art,
                             browseId = bid,
                             ms = it.ms,
@@ -916,13 +916,24 @@ object ListeningStats {
             // the page is a second way for these to fill in — the first being
             // playing the music, which is no help to someone who has just
             // installed a build that started collecting them.
+            val titlesByArtist = HashMap<String, MutableList<String>>()
+            rankedSongs.forEach { entry ->
+                val lead = primaryArtist(entry.song.artist)?.lowercase(Locale.ROOT) ?: return@forEach
+                val list = titlesByArtist.getOrPut(lead) { ArrayList() }
+                if (list.size < 12) list += entry.song.title
+            }
             rankedArtists.take(ARTISTS_TO_RESOLVE)
                 .filter {
-                    ArtistFacts.imageFor(it.title) == null ||
+                    ArtistFacts.needsRefresh(it.title) ||
                         it.browseId == null ||
                         (ArtistFacts.genresAvailable && ArtistFacts.genresFor(it.title).isEmpty())
                 }
-                .forEach { ArtistFacts.noticed(it.title) }
+                .forEach { artist ->
+                    ArtistFacts.noticed(
+                        artist.title,
+                        titlesByArtist[artist.title.lowercase(Locale.ROOT)].orEmpty(),
+                    )
+                }
 
             val rankedGenres = genreMs.entries
                 .sortedByDescending { it.value }
