@@ -213,16 +213,22 @@ object ListeningStats {
                 }
             }
 
-            song.albumName?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+            val resolvedAlbumName = song.albumName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: track.album?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedAlbumId = song.albumId?.takeIf { it.isNotBlank() }
+                ?: track.albumId?.takeIf { it.isNotBlank() }
+            resolvedAlbumName?.let { name ->
+                val leadArtist = primaryArtist(song.artist) ?: song.artist.trim()
                 // Keyed on albumId when available (stable across artist-credit
-                // variations), falling back to name+artist for local files.
-                val key = albumKey(song.albumId, name, song.artist)
+                // variations), falling back to name+leadArtist for local/downloaded files.
+                val key = albumKey(resolvedAlbumId, name, leadArtist)
                 val album = bucket.albums.getOrPut(key) {
-                    NameEntry(name = name, sub = song.artist, art = song.thumbnailUrl)
+                    NameEntry(name = name, sub = leadArtist, art = song.thumbnailUrl)
                 }
                 album.ms += playedMs
                 if (countsAsPlay) album.plays++
-                if (album.id == null) album.id = song.albumId
+                if (album.id == null) album.id = resolvedAlbumId
+                if (album.art == null) album.art = song.thumbnailUrl
 
                 // Day-level sub-bucket for the album.
                 val albumDay = bucket.albumDays.computeIfAbsent(dayKey) { DayStats() }
@@ -1026,7 +1032,8 @@ object ListeningStats {
         albums
             .sortedWith(compareByDescending<NameEntry> { it.id != null }.thenByDescending { it.ms })
             .forEach { entry ->
-                val key = albumKey(entry.name, entry.sub.orEmpty())
+                val normArtist = primaryArtist(entry.sub.orEmpty()) ?: entry.sub.orEmpty().trim()
+                val key = albumKey(entry.name.trim(), normArtist)
                 val existing = folded[key]
                 if (existing == null) {
                     folded[key] = entry.copy(days = entry.days.mapValuesTo(mutableMapOf()) { it.value.copy() })

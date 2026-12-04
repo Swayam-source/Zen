@@ -856,6 +856,10 @@ object Downloads {
         // is both, and an album page's rows are neither.
         val album = fetched.albumName?.takeIf { it.isNotBlank() }
             ?: asked.albumName?.takeIf { it.isNotBlank() }
+        val albumId = fetched.albumId?.takeIf { it.isNotBlank() }
+            ?: asked.albumId?.takeIf { it.isNotBlank() }
+        val artistId = fetched.artistId?.takeIf { it.isNotBlank() }
+            ?: asked.artistId?.takeIf { it.isNotBlank() }
         val metaAsked = SavedSongMetadata(
             videoId = asked.videoId,
             title = asked.title,
@@ -863,6 +867,8 @@ object Downloads {
             thumbnailUrl = savedArtwork ?: artworkUri ?: asked.thumbnailUrl,
             durationText = asked.durationText,
             albumName = album,
+            albumId = albumId,
+            artistId = artistId,
             uri = uri.toString(),
             downloadFormat = downloadFormat,
             dateAddedSeconds = dateAddedSeconds,
@@ -874,6 +880,8 @@ object Downloads {
             thumbnailUrl = savedArtwork ?: artworkUri ?: fetched.thumbnailUrl,
             durationText = fetched.durationText,
             albumName = album,
+            albumId = albumId,
+            artistId = artistId,
             uri = uri.toString(),
             downloadFormat = downloadFormat,
             dateAddedSeconds = dateAddedSeconds,
@@ -951,6 +959,8 @@ object Downloads {
                         artist = meta.artist,
                         thumbnailUrl = meta.thumbnailUrl,
                         durationText = meta.durationText,
+                        artistId = meta.artistId,
+                        albumId = meta.albumId,
                         albumName = meta.albumName,
                         localUri = meta.uri,
                         downloadFormat = null,
@@ -1030,7 +1040,9 @@ object Downloads {
                     artist = meta.artist,
                     thumbnailUrl = meta.thumbnailUrl,
                     durationText = meta.durationText,
-                    albumName = meta.albumName,
+                    artistId = meta.artistId,
+                    albumId = meta.albumId ?: record.id.takeIf { !record.playlist && !it.startsWith("local:") },
+                    albumName = meta.albumName ?: record.title.takeIf { !record.playlist },
                     localUri = uriString,
                     downloadFormat = null,
                     localDateAddedSeconds = dateAddedSeconds,
@@ -1805,6 +1817,8 @@ internal data class SavedSongMetadata(
      * in from the file's own tags instead, see LocalMediaRepository.
      */
     val albumName: String? = null,
+    val albumId: String? = null,
+    val artistId: String? = null,
     val uri: String,
     val downloadFormat: String? = null,
     /** Stable creation time for downloads that MediaStore does not index. */
