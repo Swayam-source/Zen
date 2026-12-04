@@ -16,14 +16,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,9 +47,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -58,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.music.bitchord.data.stats.ReplaySummary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -65,36 +75,44 @@ import java.io.FileOutputStream
 import java.util.Locale
 
 /**
- * The picture, and the apps that can take it.
- *
- * Deliberately not the system chooser on its own. A chooser is a modal list of
- * app names with no sight of what is about to be sent, and what is about to be
- * sent here is the entire point — nobody shares a Replay they have not looked
- * at. So the image is the sheet, full size, and the apps sit under it as a row
- * of icons the way every story-sharing surface does.
- *
- * "More" still opens the chooser, because the row is only ever the handful that
- * fit and the right app is sometimes the twelfth one.
+ * Renders and shares the redesigned 9:16 Zen Replay story card directly from Compose
+ * using [rememberGraphicsLayer], so every exported card matches the new vertical Replay UI
+ * 1:1 (including holographic artist cards, song/album reveals, genres, rhythm, and poster).
  */
 @Composable
 fun ReplayShareSheet(
     summary: ReplaySummary,
     holder: String,
     memberSince: String?,
-    /** The card being sent, or null for the whole Replay. */
+    /** The card being sent, or null for the full Replay summary poster. */
     page: ReplayStoryPage?,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var poster by remember { mutableStateOf<Bitmap?>(null) }
-    var failed by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf(false) }
+    val layer = rememberGraphicsLayer()
 
-    LaunchedEffect(summary, page) {
-        poster = runCatching { renderReplayPoster(context, summary, holder, memberSince, page) }
-            .onFailure { failed = true }
-            .getOrNull()
+    val (targetSlide, artistIdx, genreIdx) = remember(summary, page) {
+        if (page == null) ReplayShareSelection.clear()
+        resolveShareSlide(summary, page)
+    }
+
+    var poster by remember(summary, page, targetSlide, artistIdx, genreIdx) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(summary, page, targetSlide, artistIdx, genreIdx) { mutableStateOf(false) }
+    var saved by remember(summary, page, targetSlide, artistIdx, genreIdx) { mutableStateOf(false) }
+
+    LaunchedEffect(summary, page, targetSlide, artistIdx, genreIdx) {
+        delay(SETTLE_MS)
+        val captured = runCatching {
+            layer.toImageBitmap().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
+        }.getOrNull()
+        if (captured != null) {
+            poster = captured
+        } else {
+            poster = runCatching { renderReplayPoster(context, summary, holder, memberSince, page) }
+                .onFailure { failed = true }
+                .getOrNull()
+        }
     }
 
     Column(
@@ -122,14 +140,11 @@ fun ReplayShareSheet(
         )
         Spacer(Modifier.height(16.dp))
 
-        // Small enough that the row of apps under it is on screen with it. A
-        // preview that pushes the share targets below the fold is a preview
-        // nobody scrolls past, and the targets are the point of the sheet.
-        Box(
+        BoxWithConstraints(
             Modifier
-                .fillMaxWidth(0.42f)
+                .fillMaxWidth(0.44f)
                 .align(Alignment.CenterHorizontally)
-                .aspectRatio(9f / 16f)
+                .aspectRatio(SHARE_CARD_WIDTH / SHARE_CARD_HEIGHT)
                 .clip(RoundedCornerShape(18.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
@@ -140,7 +155,7 @@ fun ReplayShareSheet(
                     bitmap = image.asImageBitmap(),
                     contentDescription = stringResource(R.string.your_replay),
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                 )
                 failed -> Text(
                     text = stringResource(R.string.couldnt_draw_picture),
@@ -148,25 +163,32 @@ fun ReplayShareSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-                else -> CircularProgressIndicator()
+                else -> {
+                    val scale = maxWidth / SHARE_CARD_WIDTH.dp
+                    ReplayDeckShareCard(
+                        summary = summary,
+                        slide = targetSlide,
+                        artistIndex = artistIdx,
+                        genreIndex = genreIdx,
+                        modifier = Modifier
+                            .requiredSize(SHARE_CARD_WIDTH.dp, SHARE_CARD_HEIGHT.dp)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .drawWithContent {
+                                layer.record { this@drawWithContent.drawContent() }
+                                drawLayer(layer)
+                            }
+                            .clipToBounds(),
+                    )
+                    CircularProgressIndicator(Modifier.align(Alignment.Center))
+                }
             }
         }
 
         Spacer(Modifier.height(22.dp))
 
-        // Two buttons, not a row of app icons.
-        //
-        // Resolving the apps that accept an image and drawing their launcher
-        // icons was the first version. It looked like a share sheet because it
-        // was imitating one — and the system already has a share sheet, kept up
-        // to date, ordered by what this user actually shares to, and reachable
-        // in one tap. Reimplementing it meant asking the package manager for
-        // every app on the device, loading five icons out of other APKs, and
-        // still showing a worse list than the one Android would have shown.
-        //
-        // Disabled rather than hidden while the poster renders: buttons that
-        // appear a second after the sheet does are buttons that get tapped at
-        // exactly the moment they move.
         val ready = poster != null
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ShareAction(
@@ -174,6 +196,7 @@ fun ReplayShareSheet(
                 icon = Icons.Rounded.Download,
                 accent = false,
                 enabled = ready && !saved,
+                saved = saved,
                 modifier = Modifier.weight(1f),
             ) {
                 val image = poster ?: return@ShareAction
@@ -203,25 +226,11 @@ fun ReplayShareSheet(
 internal fun ShareAction(
     label: String,
     icon: ImageVector,
-    /** The one that sends it, which is the one that should be reached for. */
     accent: Boolean,
     enabled: Boolean,
-    /**
-     * The picture has been written out: the button turns into a check and says
-     * so, rather than sitting there offering to do it again.
-     */
     saved: Boolean = false,
-    /** What it says once [saved]; falls back to [label] when null. */
     savedLabel: String? = null,
-    /**
-     * A non-accent button's fill in place of the theme's, with white on it —
-     * for a sheet drawn on the player's dark frost rather than on the theme.
-     */
     plainFill: Color? = null,
-    /**
-     * Working on it — a video being made and written out: a spinner and
-     * [busyLabel] in place of the icon and label, until [saved] or back.
-     */
     busy: Boolean = false,
     busyLabel: String? = null,
     modifier: Modifier = Modifier,
@@ -248,16 +257,10 @@ internal fun ShareAction(
                 },
             )
             .clickable(enabled = enabled, onClick = onClick)
-            // The sides carried nothing but the label's own advance, so the
-            // words sat against the pill's edges; the vertical rhythm is the
-            // one the Replay's buttons use.
             .padding(horizontal = 18.dp, vertical = 15.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // The icon and the word crossfade rather than swap on a frame, so the
-        // change reads as the button settling into its new state instead of
-        // flickering between two unrelated ones.
         val state = when {
             busy -> ActionState.BUSY
             saved -> ActionState.SAVED
@@ -307,17 +310,6 @@ internal fun sendIntent(uri: Uri) = Intent(Intent.ACTION_SEND)
     .putExtra(Intent.EXTRA_STREAM, uri)
     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
-/**
- * Writes the poster somewhere another app can read it.
- *
- * The app's own cache, exposed through a [FileProvider] rather than by handing
- * out a `file://` path: that has been illegal since API 24, and a content URI is
- * what lets the read grant travel with the intent and expire with it — the other
- * app gets this one picture and nothing else in the folder.
- *
- * Shared with the lyrics card, which writes under its own [fileName] so the two
- * hand-offs can't overwrite each other while the receiving app is still reading.
- */
 internal suspend fun cacheForSharing(
     context: Context,
     bitmap: Bitmap,
@@ -325,23 +317,12 @@ internal suspend fun cacheForSharing(
 ): Uri? = withContext(Dispatchers.IO) {
     runCatching {
         val folder = File(context.cacheDir, SHARE_FOLDER).apply { mkdirs() }
-        // One name, overwritten: the folder is a hand-off point, not an album,
-        // and a file per share would accumulate megabytes nobody ever looks at.
         val file = File(folder, fileName)
         FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     }.getOrNull()
 }
 
-/**
- * Saves the poster to the device's pictures, where a gallery will find it.
- *
- * Through MediaStore, which from API 29 needs no permission at all for a row the
- * app created. Below that it writes into the public Pictures folder directly,
- * which is why the legacy branch exists — and why saving is offered rather than
- * assumed: on an older device it can fail on a permission this app doesn't ask
- * for until a download is started.
- */
 internal suspend fun saveToGallery(
     context: Context,
     bitmap: Bitmap,
@@ -370,5 +351,8 @@ internal suspend fun saveToGallery(
     }.getOrDefault(false)
 }
 
+private const val SHARE_CARD_WIDTH = 405f
+private const val SHARE_CARD_HEIGHT = 720f
+private const val SETTLE_MS = 1_100L
 private const val MIME = "image/png"
 private const val SHARE_FOLDER = "shared"

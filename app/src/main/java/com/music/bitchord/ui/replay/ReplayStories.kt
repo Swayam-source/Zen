@@ -1,5 +1,8 @@
 package com.music.bitchord.ui.replay
 
+import android.app.Activity
+import android.content.ContextWrapper
+import android.view.Window
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -20,14 +23,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -65,6 +67,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +77,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
@@ -89,17 +95,8 @@ import com.music.bitchord.ui.replay.year.YearClipPlayer
 import com.music.bitchord.ui.theme.SFProDisplay
 import kotlinx.coroutines.launch
 
-private val POSTER_MESH_PALETTE = MeshPalette(
-    listOf(
-        Color(0xFFF5B800),
-        Color(0xFFC82333),
-        Color(0xFFE87A1E),
-        Color(0xFF140705),
-    ),
-)
-
 /**
- * Full-screen vertical-scroll Replay experience driven directly by whichever
+ * Full-screen immersive vertical-scroll Replay experience driven directly by whichever
  * period (Weekly, Monthly, Yearly, or Lifetime) was selected on [ReplayScreen].
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -112,6 +109,7 @@ fun ReplayStories(
     paused: Boolean = false,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val localizedLabel = remember(summary) { summary.localizedLabel(context) }
     val labels = remember(summary, localizedLabel) { periodLabelsFor(summary, localizedLabel) }
@@ -130,6 +128,36 @@ fun ReplayStories(
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val hidden = !lifecycleState.isAtLeast(Lifecycle.State.STARTED)
 
+    // True immersive fullscreen: hide both status bar and navigation bar while Replay is open
+    DisposableEffect(view) {
+        val window = view.context.findActivityWindow()
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val prevBehavior = controller?.systemBarsBehavior
+        if (controller != null) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (controller != null) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                if (prevBehavior != null) controller.systemBarsBehavior = prevBehavior
+            }
+        }
+    }
+
+    LaunchedEffect(hidden, paused, showTop20) {
+        if (!hidden && !paused && !showTop20) {
+            val window = view.context.findActivityWindow()
+            window?.let {
+                val controller = WindowCompat.getInsetsController(it, view)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
     val clipPlayer = remember { YearClipPlayer(context.applicationContext, scope) }
     DisposableEffect(clipPlayer) { onDispose { clipPlayer.release() } }
     LaunchedEffect(muted) { clipPlayer.muted = muted }
@@ -142,14 +170,18 @@ fun ReplayStories(
         previewOverride = null
     }
 
+    val resolvedGenres = remember(summary) { resolvedGenresFor(summary) }
+
     val slideSongAndArt: Pair<Song?, String?> = remember(
         summary,
+        resolvedGenres,
         currentSlide,
         activeArtistIdx,
         activeGenreIdx,
     ) {
         val topSong = summary.songs.firstOrNull()?.song
         when (currentSlide) {
+            DeckSlide.Welcome -> topSong to (topSong?.thumbnailUrl ?: summary.artists.firstOrNull()?.artworkUrl)
             DeckSlide.ListeningTime -> topSong to (summary.artists.firstOrNull()?.artworkUrl ?: topSong?.thumbnailUrl)
             DeckSlide.TopArtistsCards -> {
                 val artist = summary.artists.getOrNull(activeArtistIdx)
@@ -176,7 +208,7 @@ fun ReplayStories(
                 track to (album?.artworkUrl ?: track?.thumbnailUrl)
             }
             DeckSlide.TopGenres -> {
-                val genre = summary.genres.getOrNull(activeGenreIdx)?.title
+                val genre = resolvedGenres.getOrNull(activeGenreIdx)?.title
                 val artistForGenre = genre?.let { g ->
                     summary.artists.firstOrNull { g in ArtistFacts.genresFor(it.title) }
                 }
@@ -237,6 +269,17 @@ fun ReplayStories(
             val slide = slides[pageIdx]
             val isCurrent = pageIdx == pagerState.currentPage
             when (slide) {
+                DeckSlide.Welcome -> WelcomeSlide(
+                    summary = summary,
+                    labels = labels,
+                    palette = coverPalette,
+                    isCurrent = isCurrent,
+                    onContinue = {
+                        if (slides.size > 1) {
+                            scope.launch { pagerState.animateScrollToPage(1) }
+                        }
+                    },
+                )
                 DeckSlide.ListeningTime -> ListeningTimeSlide(summary, labels)
                 DeckSlide.TopArtistsCards -> TopArtistsCardsSlide(
                     summary = summary,
@@ -314,13 +357,13 @@ fun ReplayStories(
             }
         }
 
-        // Floating Top HUD (Back | Now Playing Pill | Mute — No in-replay period switcher)
+        // Floating Top HUD (Back | Now Playing Pill | Mute)
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .displayCutoutPadding()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -435,6 +478,7 @@ fun ReplayStories(
         val isRevealSlide = currentSlide is DeckSlide.SongMosaicReveal || currentSlide is DeckSlide.AlbumVinylReveal
         val isTopSongsSlide = currentSlide is DeckSlide.TopSongsList && summary.songs.size > 5
         val shareText = when (currentSlide) {
+            DeckSlide.Welcome -> "Start Replay"
             DeckSlide.SummaryPoster -> "Share poster"
             DeckSlide.TopArtistsCards -> "Share artist card"
             is DeckSlide.SongMosaicReveal -> "Share #${currentSlide.rank} song"
@@ -446,15 +490,14 @@ fun ReplayStories(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 18.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.width(56.dp),
+                modifier = Modifier.width(54.dp),
             ) {
                 Text(
                     text = if (isLast) "Top" else "Next",
@@ -465,7 +508,7 @@ fun ReplayStories(
                 )
                 Box(
                     modifier = Modifier
-                        .size(50.dp)
+                        .size(48.dp)
                         .liquidGlassCircle()
                         .clickable {
                             scope.launch {
@@ -489,12 +532,23 @@ fun ReplayStories(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 14.dp)
-                    .height(50.dp)
+                    .padding(horizontal = 12.dp)
+                    .height(48.dp)
                     .shadow(16.dp, RoundedCornerShape(999.dp), clip = false)
                     .clip(RoundedCornerShape(999.dp))
                     .background(Color.White.copy(alpha = 0.95f))
-                    .clickable { onShare(currentSlide.toStoryPage()) },
+                    .clickable {
+                        if (currentSlide is DeckSlide.Welcome && slides.size > 1) {
+                            scope.launch { pagerState.animateScrollToPage(1) }
+                        } else {
+                            ReplayShareSelection.capture(
+                                slide = currentSlide,
+                                artistIndex = activeArtistIdx,
+                                genreIndex = activeGenreIdx,
+                            )
+                            onShare(currentSlide.toStoryPage())
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -509,13 +563,13 @@ fun ReplayStories(
             }
 
             Box(
-                modifier = Modifier.size(56.dp),
+                modifier = Modifier.size(54.dp),
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 ContextSlotVisibility(isRevealSlide) {
                     Box(
                         modifier = Modifier
-                            .size(50.dp)
+                            .size(48.dp)
                             .liquidGlassCircle()
                             .clickable { replaySeed++ },
                         contentAlignment = Alignment.Center,
@@ -531,7 +585,7 @@ fun ReplayStories(
                 ContextSlotVisibility(isTopSongsSlide) {
                     Column(
                         modifier = Modifier
-                            .size(50.dp)
+                            .size(48.dp)
                             .liquidGlassCircle()
                             .clickable { showTop20 = true },
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -541,8 +595,8 @@ fun ReplayStories(
                             text = "TOP",
                             fontFamily = SFProDisplay,
                             fontWeight = FontWeight.W800,
-                            fontSize = 10.sp,
-                            lineHeight = 11.sp,
+                            fontSize = 9.5.sp,
+                            lineHeight = 10.5.sp,
                             color = Color.White,
                         )
                         Text(
@@ -577,6 +631,26 @@ fun ReplayStories(
             }
         }
     }
+}
+
+@Composable
+private fun ContextSlotVisibility(visible: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.82f),
+        exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.82f),
+    ) {
+        content()
+    }
+}
+
+private fun android.content.Context.findActivityWindow(): Window? {
+    var ctx = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx.window
+        ctx = ctx.baseContext
+    }
+    return null
 }
 
 private fun previewStartMs(song: Song): Long {
@@ -663,12 +737,3 @@ internal fun MeshPalette.rotated(degrees: Float): MeshPalette {
 internal val CHROME_HEIGHT = 96.dp
 internal const val BACK_ZONE = 0.32f
 private const val STORY_ASPECT = 9f / 16f
-
-@Composable
-private fun ContextSlotVisibility(visible: Boolean, content: @Composable () -> Unit) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.82f),
-        exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.82f),
-    ) { content() }
-}

@@ -6,15 +6,32 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +45,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.data.Http
+import com.music.bitchord.ui.theme.SFProDisplay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -42,10 +60,16 @@ data class ReleaseUpdate(
     val tagName: String,
     val title: String,
     val notes: String,
-    val apkUrl: String,
+    val releaseUrl: String,
+    val apkUrl: String?,
     val sizeBytes: Long,
 )
 
+/**
+ * Silently checks GitHub Releases (`Swayam-source/Zen`) in the background on every app launch.
+ * Never permanently suppresses reminders when dismissed — reminds the user on every launch
+ * until the latest release tag is actually installed.
+ */
 object AppUpdater {
     private const val PREFS = "zen_in_app_updater"
     private const val GITHUB_REPO = "Swayam-source/Zen"
@@ -65,10 +89,15 @@ object AppUpdater {
                     .remove("pending_base_time")
                     .apply()
             }
+            // Clear any legacy permanent dismissal so updates always remind on every launch.
+            if (prefs.contains("dismissed_tag")) {
+                prefs.edit().remove("dismissed_tag").apply()
+            }
 
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$GITHUB_REPO/releases/latest")
                 .header("Accept", "application/vnd.github+json")
+                .header("Cache-Control", "no-cache")
                 .build()
             val body = Http.client.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return@withContext null
@@ -80,43 +109,52 @@ object AppUpdater {
             if (tag.isEmpty()) return@withContext null
 
             val installedTag = prefs.getString("installed_tag", "").orEmpty()
-            val dismissedTag = prefs.getString("dismissed_tag", "").orEmpty()
-            val cleanTag = tag.removePrefix("v").removePrefix("V")
-            val cleanCur = BuildConfig.VERSION_NAME.removePrefix("v").removePrefix("V")
-            if (tag == installedTag || tag == dismissedTag || cleanTag == cleanCur) {
+            val cleanTag = tag.removePrefix("v").removePrefix("V").trim()
+            val cleanCur = BuildConfig.VERSION_NAME
+                .removePrefix("v")
+                .removePrefix("V")
+                .substringBefore("-")
+                .trim()
+
+            if (tag.equals(installedTag, ignoreCase = true) || cleanTag.equals(cleanCur, ignoreCase = true)) {
                 return@withContext null
             }
 
-            val assets = json.optJSONArray("assets") ?: return@withContext null
-            val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty().lowercase()
-            var chosenUrl = ""
+            val releaseUrl = json.optString("html_url")
+                .ifBlank { "https://github.com/$GITHUB_REPO/releases/latest" }
+
+            var chosenUrl: String? = null
             var chosenSize = 0L
-            for (i in 0 until assets.length()) {
-                val a = assets.getJSONObject(i)
-                val name = a.optString("name").lowercase()
-                val url = a.optString("browser_download_url")
-                if (name.endsWith(".apk") && url.isNotEmpty()) {
-                    if (chosenUrl.isEmpty() || (abi.isNotEmpty() && name.contains(abi)) || name.contains("universal")) {
-                        chosenUrl = url
-                        chosenSize = a.optLong("size", 0L)
+            val assets = json.optJSONArray("assets")
+            if (assets != null) {
+                val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty().lowercase()
+                for (i in 0 until assets.length()) {
+                    val a = assets.getJSONObject(i)
+                    val name = a.optString("name").lowercase()
+                    val url = a.optString("browser_download_url")
+                    if (name.endsWith(".apk") && url.isNotEmpty()) {
+                        if (chosenUrl == null || (abi.isNotEmpty() && name.contains(abi)) || name.contains("universal")) {
+                            chosenUrl = url
+                            chosenSize = a.optLong("size", 0L)
+                        }
                     }
                 }
             }
-            if (chosenUrl.isEmpty()) return@withContext null
 
             ReleaseUpdate(
                 tagName = tag,
                 title = json.optString("name").ifBlank { "Zen $tag" },
                 notes = json.optString("body").trim(),
+                releaseUrl = releaseUrl,
                 apkUrl = chosenUrl,
                 sizeBytes = chosenSize,
             )
         }.getOrNull()
     }
 
+    /** Kept for binary/source compatibility; reminders now stay active across launches. */
     fun dismiss(context: Context, tag: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString("dismissed_tag", tag).apply()
+        // Intentionally does not persist dismissal so the user is reminded on every launch.
     }
 
     suspend fun downloadApk(
@@ -124,12 +162,13 @@ object AppUpdater {
         update: ReleaseUpdate,
         onProgress: (Float) -> Unit,
     ): File? = withContext(Dispatchers.IO) {
+        val url = update.apkUrl ?: return@withContext null
         runCatching {
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             val outFile = File(dir, "zen-update.apk")
             if (outFile.exists()) outFile.delete()
 
-            val req = Request.Builder().url(update.apkUrl).build()
+            val req = Request.Builder().url(url).build()
             Http.client.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return@withContext null
                 val body = res.body ?: return@withContext null
@@ -155,6 +194,14 @@ object AppUpdater {
                 .apply()
             outFile
         }.getOrNull()
+    }
+
+    fun openReleasePage(context: Context, url: String) {
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
     }
 
     fun installApk(context: Context, apkFile: File): Boolean {
@@ -186,6 +233,7 @@ fun AppUpdaterHost() {
     var downloadedFile by remember { mutableStateOf<File?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    // Silent background check on every cold app launch
     LaunchedEffect(Unit) {
         update = AppUpdater.checkLatest(context)
     }
@@ -197,25 +245,69 @@ fun AppUpdaterHost() {
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(0.88f).clip(RoundedCornerShape(24.dp)),
-            color = Color(0xFF181622),
+            modifier = Modifier
+                .fillMaxWidth(0.88f)
+                .clip(RoundedCornerShape(26.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(26.dp)),
+            color = Color(0xFF14141A),
             tonalElevation = 8.dp,
         ) {
             Column(modifier = Modifier.padding(22.dp)) {
-                Text("Update Available", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Update Available",
+                        fontFamily = SFProDisplay,
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.W800,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = current.tagName,
+                            fontFamily = SFProDisplay,
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.W700,
+                        )
+                    }
+                }
+
                 Spacer(Modifier.height(4.dp))
-                Text("${current.title} (${current.tagName})", color = Color.White.copy(alpha = 0.72f), fontSize = 14.sp)
+                Text(
+                    text = "${current.title} is ready to install.",
+                    fontFamily = SFProDisplay,
+                    color = Color.White.copy(alpha = 0.68f),
+                    fontSize = 13.5.sp,
+                )
 
                 if (current.notes.isNotBlank()) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
                     Box(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                            .clip(RoundedCornerShape(14.dp))
                             .background(Color.White.copy(alpha = 0.06f))
+                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
                             .padding(12.dp)
                             .verticalScroll(rememberScrollState()),
                     ) {
-                        Text(current.notes, color = Color.White.copy(alpha = 0.85f), fontSize = 13.5.sp)
+                        Text(
+                            text = current.notes,
+                            fontFamily = SFProDisplay,
+                            color = Color.White.copy(alpha = 0.86f),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                        )
                     }
                 }
 
@@ -223,17 +315,30 @@ fun AppUpdaterHost() {
                     Spacer(Modifier.height(18.dp))
                     LinearProgressIndicator(
                         progress = { progress },
-                        modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(999.dp)),
                         color = Color.White,
-                        trackColor = Color.White.copy(alpha = 0.2f),
+                        trackColor = Color.White.copy(alpha = 0.18f),
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text("Downloading update… ${(progress * 100).toInt()}%", color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
+                    Text(
+                        text = "Downloading update… ${(progress * 100).toInt()}%",
+                        fontFamily = SFProDisplay,
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.5.sp,
+                    )
                 }
 
                 errorText?.let {
                     Spacer(Modifier.height(10.dp))
-                    Text(it, color = Color(0xFFFF6B63), fontSize = 13.sp)
+                    Text(
+                        text = it,
+                        fontFamily = SFProDisplay,
+                        color = Color(0xFFFF6B63),
+                        fontSize = 12.5.sp,
+                    )
                 }
 
                 Spacer(Modifier.height(20.dp))
@@ -245,24 +350,28 @@ fun AppUpdaterHost() {
                     if (!downloading) {
                         Text(
                             text = "Later",
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    AppUpdater.dismiss(context, current.tagName)
-                                    update = null
-                                }
+                            fontFamily = SFProDisplay,
+                            color = Color.White.copy(alpha = 0.70f),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.W600,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { update = null }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                         )
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
                         val readyFile = downloadedFile
+                        val hasApk = !current.apkUrl.isNullOrBlank()
                         Box(
-                            modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
                                 .background(Color.White)
                                 .clickable {
                                     errorText = null
-                                    if (readyFile != null && readyFile.exists()) {
+                                    if (!hasApk) {
+                                        AppUpdater.openReleasePage(context, current.releaseUrl)
+                                        update = null
+                                    } else if (readyFile != null && readyFile.exists()) {
                                         if (AppUpdater.installApk(context, readyFile)) update = null
                                         else errorText = "Allow 'Install unknown apps' for Zen, then tap Install again."
                                     } else {
@@ -284,10 +393,15 @@ fun AppUpdaterHost() {
                                 .padding(horizontal = 18.dp, vertical = 10.dp),
                         ) {
                             Text(
-                                text = if (readyFile != null) "Install" else "Update Now",
-                                color = Color(0xFF0C0B10),
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = when {
+                                    !hasApk -> "View Release"
+                                    readyFile != null -> "Install"
+                                    else -> "Update Now"
+                                },
+                                fontFamily = SFProDisplay,
+                                color = Color(0xFF09090C),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.W700,
                             )
                         }
                     }
