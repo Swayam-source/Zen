@@ -953,7 +953,7 @@ object Downloads {
                         durationText = meta.durationText,
                         albumName = meta.albumName,
                         localUri = meta.uri,
-                        downloadFormat = downloadFormat,
+                        downloadFormat = null,
                         localDateAddedSeconds = dateAddedSeconds,
                         localDateModifiedSeconds = dateModifiedSeconds,
                     )
@@ -1032,7 +1032,7 @@ object Downloads {
                     durationText = meta.durationText,
                     albumName = meta.albumName,
                     localUri = uriString,
-                    downloadFormat = meta.downloadFormat ?: legacyYoutubeDownloadBadge(context, uri),
+                    downloadFormat = null,
                     localDateAddedSeconds = dateAddedSeconds,
                     localDateModifiedSeconds = dateModifiedSeconds,
                 )
