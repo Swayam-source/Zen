@@ -79,7 +79,9 @@ import com.music.bitchord.data.PlaylistCoverStore
 import com.music.bitchord.download.MediaTagger
 import kotlinx.coroutines.Dispatchers
 import com.music.bitchord.data.model.BrowseType
+import com.music.bitchord.data.matchesSearch
 import com.music.bitchord.data.model.CARD_ART_PX
+import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
@@ -293,16 +295,16 @@ fun rememberLocalFolderGroups(
     return remember(browseId, tab, songs, folder.collections, folder.playlists, query, folder.isDownloadsFolder, customCovers) {
         fun LocalGroup.matches() = query.isBlank() ||
             title.contains(query, ignoreCase = true) ||
-            subtitle.contains(query, ignoreCase = true)
+            subtitle.contains(query, ignoreCase = true) ||
+            (folder.isDownloadsFolder && this.songs.any { it.matchesSearch(query) })
+        if (folder.isDownloadsFolder) {
+            return@remember LocalGroups.playlistsOf(folder.collections).filter { it.matches() }
+        }
         when (tab) {
             LocalFolderTab.SONGS -> emptyList()
             LocalFolderTab.ARTISTS -> LocalGroups.artistsOf(browseId, songs).filter { it.matches() }
             LocalFolderTab.ALBUMS -> LocalGroups.albumsOf(browseId, songs, folder.collections).filter { it.matches() }
-            LocalFolderTab.PLAYLISTS -> if (folder.isDownloadsFolder) {
-                LocalGroups.playlistsOf(folder.collections).filter { it.matches() }
-            } else {
-                folder.playlists.filter { it.matches() }
-            }
+            LocalFolderTab.PLAYLISTS -> folder.playlists.filter { it.matches() }
             LocalFolderTab.FOLDERS -> LocalGroups.foldersOf(browseId, songs).filter { it.matches() }
         }
     }
@@ -330,6 +332,59 @@ internal fun LazyListScope.localFolderItems(
     onSongLongPress: (Song) -> Unit,
     onSongSwipe: (Song) -> Unit,
 ) {
+    // Downloads folder: playlists only, stacked in a clean 1-per-row vertical grid (no tabs, no loose songs).
+    if (folder.isDownloadsFolder) {
+        if ((groups.isNotEmpty() || songs.isNotEmpty()) && !state.selecting) {
+            item(key = "downloads-bulk-bar") {
+                DownloadsBulkActionsBar(
+                    palette = palette,
+                    onClearedSelection = state::clear,
+                )
+            }
+        }
+        if (groups.isEmpty()) {
+            item(key = "downloads-playlists-empty") {
+                MessageState(
+                    if (query.isNotBlank()) {
+                        stringResource(R.string.nothing_matches, query)
+                    } else {
+                        "No downloaded playlists yet"
+                    },
+                )
+            }
+            return
+        }
+        val groupClick: (LocalGroup) -> Unit = { group ->
+            if (state.selecting) state.toggle(group) else folder.onOpenGroup(group)
+        }
+        val groupHold: (LocalGroup) -> Unit = { group ->
+            if (folder.selectable) state.select(group) else folder.onGroupLongPress(group)
+        }
+        items(groups, key = { it.browseId }) { group ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PAGE_GUTTER)
+                    .padding(bottom = 22.dp),
+            ) {
+                AlbumGridCard(
+                    group = group,
+                    palette = palette,
+                    selected = group.browseId in state.selectedGroups,
+                    onClick = groupClick,
+                    onLongPress = { groupHold(group) },
+                    onMore = if (!state.selecting && group.downloadId != null) {
+                        { folder.onGroupLongPress(group) }
+                    } else {
+                        null
+                    },
+                    largeCard = true,
+                )
+            }
+        }
+        return
+    }
+
     val tabs = folder.effectiveTabs
     val playlistCollections = if (folder.isDownloadsFolder) {
         folder.collections.filter { it.playlist }
@@ -367,16 +422,7 @@ internal fun LazyListScope.localFolderItems(
         )
     }
 
-    if (folder.isDownloadsFolder && (songs.isNotEmpty() || folder.collections.isNotEmpty()) && !state.selecting) {
-        item(key = "downloads-bulk-bar") {
-            DownloadsBulkActionsBar(
-                playlistCount = playlistCollections.size,
-                songCount = songs.size,
-                palette = palette,
-                onClearedSelection = state::clear,
-            )
-        }
-    }
+
 
     // Ahead of the list rather than in the top bar: making a playlist is the
     // one thing this tab is for before there is anything on it.
@@ -810,26 +856,29 @@ private fun AlbumGridCard(
     onClick: (LocalGroup) -> Unit,
     onLongPress: () -> Unit,
     onMore: (() -> Unit)? = null,
+    largeCard: Boolean = false,
 ) {
     val art = group.coverArt()
+    val shape = if (largeCard) RoundedCornerShape(16.dp) else CARD_SHAPE
     Column(
         modifier = Modifier
-            .clip(CARD_SHAPE)
+            .fillMaxWidth()
+            .clip(shape)
             .background(selectionFill(selected))
             .longPressMenuClickable(onClick = { onClick(group.copy(thumbnailUrl = art)) }, onLongClick = onLongPress)
-            .padding(4.dp),
+            .padding(if (largeCard) 6.dp else 4.dp),
     ) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(CARD_SHAPE)
-                .thumbnailBorder(CARD_SHAPE),
+                .clip(shape)
+                .thumbnailBorder(shape),
         ) {
             CoverPlaceholder(group.placeholderIcon(), Modifier.fillMaxSize())
             if (art != null) {
                 AsyncImage(
-                    model = art.artworkAt(CARD_ART_PX),
+                    model = art.artworkAt(if (largeCard) HEADER_ART_PX else CARD_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -839,10 +888,10 @@ private fun AlbumGridCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(30.dp)
+                        .padding(if (largeCard) 10.dp else 6.dp)
+                        .size(if (largeCard) 36.dp else 30.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.56f))
+                        .background(Color.Black.copy(alpha = 0.58f))
                         .clickable(onClick = onMore),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -850,22 +899,22 @@ private fun AlbumGridCard(
                         imageVector = Icons.Rounded.MoreVert,
                         contentDescription = stringResource(R.string.more),
                         tint = Color.White,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(if (largeCard) 20.dp else 18.dp),
                     )
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(if (largeCard) 10.dp else 8.dp))
         Text(
             text = group.title,
-            style = MaterialTheme.typography.titleMedium,
+            style = if (largeCard) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
             color = palette.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = group.albumSubtitle(),
-            style = MaterialTheme.typography.bodySmall,
+            style = if (largeCard) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
             color = palette.onBackgroundVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -991,7 +1040,15 @@ internal fun LocalFolderSelectionBar(
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = { state.selectAll(songs) }, enabled = !allSelected) {
+        IconButton(
+            onClick = {
+                if (folder.isDownloadsFolder) {
+                    LocalGroups.playlistsOf(folder.collections).forEach { state.select(it) }
+                }
+                state.selectAll(songs)
+            },
+            enabled = !allSelected,
+        ) {
             Icon(
                 Icons.Rounded.Check,
                 contentDescription = stringResource(R.string.select_all),
@@ -1140,8 +1197,6 @@ internal fun LocalMusicSort.localizedLabel(): String = when (this) {
 
 @Composable
 private fun DownloadsBulkActionsBar(
-    playlistCount: Int,
-    songCount: Int,
     palette: ArtworkPalette,
     onClearedSelection: () -> Unit,
 ) {
@@ -1149,31 +1204,13 @@ private fun DownloadsBulkActionsBar(
     val scope = rememberCoroutineScope()
     var confirmingDeleteAll by remember { mutableStateOf(false) }
 
-    val summaryText = buildList {
-        if (playlistCount > 0) {
-            add(if (playlistCount == 1) "1 playlist" else "$playlistCount playlists")
-        }
-        if (songCount > 0) {
-            add(pluralStringResource(R.plurals.song_count_plural, songCount, songCount))
-        }
-    }.joinToString(" · ")
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 10.dp),
+            .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.End,
     ) {
-        Text(
-            text = summaryText,
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.onBackgroundVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(10.dp))
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))

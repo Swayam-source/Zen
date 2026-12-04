@@ -606,6 +606,11 @@ fun DetailScreen(
                         onArtistClick = onArtistClick.takeIf { folder == null },
                         onToggleLibrary = onToggleLibrary,
                         onDownloadAll = folder?.onDownload?.let { download -> { download(songs) } },
+                        downloadsPlaylistCount = if (folder?.isDownloadsFolder == true) {
+                            folder.collections.count { it.playlist }
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -724,7 +729,15 @@ fun DetailScreen(
 
             when (val state = page.songs) {
                 is UiState.Loading -> detailSkeleton(isArtist)
-                is UiState.Error -> item { MessageState(state.message) }
+                is UiState.Error -> item {
+                    MessageState(
+                        if (folder?.isDownloadsFolder == true) {
+                            "No downloaded playlists yet"
+                        } else {
+                            state.message
+                        },
+                    )
+                }
                 is UiState.Success -> if (folder != null && folderState != null) {
                     localFolderItems(
                         folder = folder,
@@ -949,8 +962,17 @@ private fun ReleaseHeader(
     onToggleLibrary: (() -> Unit)?,
     /** The Cached songs folder's: saves every track on it to Downloads. Null hides it. */
     onDownloadAll: (() -> Unit)? = null,
+    /** Downloads folder only: switches the header to playlists-only mode ("X Playlists", no Play/Shuffle). */
+    downloadsPlaylistCount: Int? = null,
 ) {
+    val isDownloadsPlaylistsOnly = downloadsPlaylistCount != null
     val (credit, meta) = page.headerLines(songs.size, songs.playtime())
+    val displayMeta = if (isDownloadsPlaylistsOnly) {
+        val count = downloadsPlaylistCount ?: 0
+        if (count == 1) "1 Playlist" else "$count Playlists"
+    } else {
+        meta
+    }
     // Every row on a release carries the same credit — see [pageCredit] — so
     // the first one speaks for the whole page, the same source the rows'
     // own long-press "Open artist" already reads from.
@@ -1076,7 +1098,7 @@ private fun ReleaseHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = HEADER_GUTTER),
         )
-        if (credit.isNotBlank()) {
+        if (!isDownloadsPlaylistsOnly && credit.isNotBlank()) {
             Spacer(Modifier.height(2.dp))
             Text(
                 text = credit,
@@ -1101,10 +1123,10 @@ private fun ReleaseHeader(
                     },
             )
         }
-        if (meta.isNotBlank()) {
+        if (displayMeta.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
             Text(
-                text = meta,
+                text = displayMeta,
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.onBackgroundVariant,
                 textAlign = TextAlign.Center,
@@ -1114,7 +1136,7 @@ private fun ReleaseHeader(
             )
         }
 
-        if (songs.isNotEmpty()) {
+        if (!isDownloadsPlaylistsOnly && songs.isNotEmpty()) {
             // Only where YouTube said the release can be saved and the caller
             // is willing to take the write — see [onToggleLibrary].
             val library = page.library?.takeIf { onToggleLibrary != null }
