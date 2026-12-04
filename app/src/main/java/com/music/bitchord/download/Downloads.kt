@@ -497,15 +497,19 @@ object Downloads {
         val ids = songs.map { it.videoId }.distinct()
         recordCollections { current ->
             val existing = current[target.id]
+            val customCover = com.music.bitchord.data.PlaylistCoverStore.getCover(target.id)
+            val incomingCover = target.thumbnailUrl?.takeIf(::isUsableArtwork)
+            val existingLocal = existing?.thumbnailUrl?.takeIf { isLocalArtwork(it) && isUsableArtwork(it) }
+            val resolvedCover = customCover
+                ?: incomingCover?.takeIf(::isLocalArtwork)
+                ?: existingLocal
+                ?: incomingCover
+                ?: existing?.thumbnailUrl?.takeIf(::isUsableArtwork)
             val record = SavedCollection(
                 id = target.id,
                 title = target.title,
                 subtitle = target.subtitle,
-                // Once the remote cover has been cached, do not replace it with
-                // the YouTube URL when the same collection is downloaded again.
-                thumbnailUrl = existing?.thumbnailUrl?.takeIf(::isLocalArtwork)
-                    ?: target.thumbnailUrl
-                    ?: existing?.thumbnailUrl,
+                thumbnailUrl = resolvedCover,
                 playlist = target.playlist || isPlaylistBrowseId(target.id),
                 // A release fetched in pages can be downloaded twice from two
                 // different depths of the same page, so the two asks are merged
@@ -528,6 +532,25 @@ object Downloads {
 
     private fun isLocalArtwork(url: String): Boolean =
         url.startsWith("file:") || url.startsWith("content:")
+
+    private fun isUsableArtwork(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        if (!url.startsWith("file:")) return true
+        val path = runCatching { Uri.parse(url).path }.getOrNull() ?: return false
+        return File(path).isFile
+    }
+
+    /**
+     * Resolves the exact cover of the original playlist/album:
+     * 1. Any custom cover saved in [PlaylistCoverStore] (tracks live cover edits too)
+     * 2. Any custom cover on an imported local playlist
+     * 3. The original playlist's cached local cover or remote cover URL
+     */
+    internal fun resolveCollectionCover(record: SavedCollection): String? =
+        com.music.bitchord.data.PlaylistCoverStore.getCover(record.id)
+            ?: com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(record.id)
+                ?.customCoverUri?.takeIf(::isUsableArtwork)
+            ?: record.thumbnailUrl?.takeIf(::isUsableArtwork)
 
     /** Drop a release from the record without touching the files under it. */
     fun forgetCollection(id: String) {
@@ -637,6 +660,10 @@ object Downloads {
         if (_collections.value.isEmpty()) return emptyList()
         return _collections.value.values
             .filter { record -> record.videoIds.any { it in onDisk } }
+            .map { record ->
+                val cover = resolveCollectionCover(record)
+                if (cover != record.thumbnailUrl) record.copy(thumbnailUrl = cover) else record
+            }
             .sortedBy { it.title.lowercase(Locale.ROOT) }
     }
 
@@ -673,7 +700,7 @@ object Downloads {
                         id = record.id,
                         title = record.title,
                         subtitle = record.subtitle,
-                        thumbnailUrl = record.thumbnailUrl ?: tracks.firstNotNullOfOrNull { it.thumbnailUrl },
+                        thumbnailUrl = resolveCollectionCover(record) ?: tracks.firstNotNullOfOrNull { it.thumbnailUrl },
                         playlist = record.playlist || isPlaylistBrowseId(record.id),
                         songs = tracks,
                     )

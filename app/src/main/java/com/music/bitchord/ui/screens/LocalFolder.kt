@@ -75,6 +75,9 @@ import com.music.bitchord.R
 import com.music.bitchord.data.LocalGroup
 import com.music.bitchord.data.LocalGroups
 import com.music.bitchord.data.OfflinePlaylists
+import com.music.bitchord.data.PlaylistCoverStore
+import com.music.bitchord.download.MediaTagger
+import kotlinx.coroutines.Dispatchers
 import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.ROW_ART_PX
@@ -263,6 +266,8 @@ fun rememberLocalFolderGroups(
     songs: List<Song>,
     query: String,
 ): List<LocalGroup> {
+    val context = LocalContext.current
+    val customCovers by PlaylistCoverStore.covers.collectAsStateWithLifecycle()
     val hasDownloadedPlaylists = remember(folder.collections, folder.isDownloadsFolder) {
         folder.isDownloadsFolder && folder.collections.any { it.playlist }
     }
@@ -271,7 +276,21 @@ fun rememberLocalFolderGroups(
             folder.state.setInitialTab(LocalFolderTab.PLAYLISTS)
         }
     }
-    return remember(browseId, tab, songs, folder.collections, folder.playlists, query, folder.isDownloadsFolder) {
+    // Backfill offline local copies of any remote playlist covers that haven't been cached yet.
+    LaunchedEffect(folder.collections, folder.isDownloadsFolder) {
+        if (!folder.isDownloadsFolder) return@LaunchedEffect
+        folder.collections.forEach { col ->
+            val url = col.thumbnailUrl ?: return@forEach
+            if (url.startsWith("http://") || url.startsWith("https://")) {
+                launch(Dispatchers.IO) {
+                    MediaTagger.cacheArtwork(context.applicationContext, url)?.let { cached ->
+                        Downloads.rememberCollectionArtwork(col.id, cached)
+                    }
+                }
+            }
+        }
+    }
+    return remember(browseId, tab, songs, folder.collections, folder.playlists, query, folder.isDownloadsFolder, customCovers) {
         fun LocalGroup.matches() = query.isBlank() ||
             title.contains(query, ignoreCase = true) ||
             subtitle.contains(query, ignoreCase = true)
@@ -766,8 +785,12 @@ private fun LocalGroup.albumSubtitle(): String {
  */
 @Composable
 private fun LocalGroup.coverArt(): String? {
+    val covers by PlaylistCoverStore.covers.collectAsStateWithLifecycle()
+    val custom = remember(browseId, downloadId, covers) {
+        PlaylistCoverStore.getCover(downloadId ?: browseId)
+    }
     val fetched = rememberRemoteArtworkUrl(songs.firstOrNull())
-    return thumbnailUrl ?: fetched
+    return custom ?: thumbnailUrl ?: fetched
 }
 
 private fun LocalGroup.placeholderIcon(): ImageVector = when {

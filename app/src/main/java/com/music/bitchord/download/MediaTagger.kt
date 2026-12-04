@@ -158,11 +158,32 @@ object MediaTagger {
         }.getOrNull()
     }
 
-    /** Fetch and persist a collection cover before its remote URL goes stale. */
+    /** Fetch and persist a collection cover (remote URL or local custom cover) for offline use. */
     internal fun cacheArtwork(context: Context, sourceUrl: String?): String? {
         if (sourceUrl.isNullOrBlank()) return null
+        if (sourceUrl.startsWith("file:") || sourceUrl.startsWith("content:")) {
+            val uri = Uri.parse(sourceUrl)
+            if (uri.scheme == "file" && uri.path?.let { File(it).isFile } == true) {
+                return sourceUrl
+            }
+            val localArt = runCatching {
+                openInput(context, uri)?.use { it.readBytes() }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { raw ->
+                        val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@let null
+                        val scaled = downscale(bitmap, COVER_MAX_SIDE)
+                        val out = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                        Artwork(out.toByteArray(), "image/jpeg")
+                    }
+            }.getOrNull() ?: return null
+            return persistArtwork(context, sourceUrl, localArt)
+        }
         artworkFile(context, sourceUrl).takeIf { it.isFile }?.let { return Uri.fromFile(it).toString() }
-        val artwork = fetchCover(sourceUrl.artworkAt(1200) ?: sourceUrl, "collection") ?: return null
+        val sizedUrl = sourceUrl.artworkAt(1200)
+        val artwork = (sizedUrl?.let { fetchCover(it, "collection") })
+            ?: (if (sizedUrl != sourceUrl) fetchCover(sourceUrl, "collection") else null)
+            ?: return null
         return persistArtwork(context, sourceUrl, artwork)
     }
 
