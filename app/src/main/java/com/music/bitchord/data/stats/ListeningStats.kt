@@ -2,7 +2,9 @@ package com.music.bitchord.data.stats
 
 import android.content.Context
 import android.util.Log
+import com.music.bitchord.data.canvas.AppleArtistArtRepository
 import com.music.bitchord.data.model.Song
+import java.util.TreeMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -415,6 +417,111 @@ object ListeningStats {
         ReplayYearData(year, summary, dayMs, monthTops, busiestDaySong)
     }
 
+    /**
+     * Chronologically walks the stored buckets for [period] to determine the exact
+     * calendar dates on which cumulative minutes, unique songs, and unique artists
+     * crossed each milestone tier.
+     */
+    suspend fun milestoneTimeline(
+        period: ReplayPeriod,
+        minuteTiers: List<Int>,
+        songTiers: List<Int>,
+        artistTiers: List<Int>,
+    ): MilestoneTimeline = withContext(Dispatchers.IO) {
+        flushAndAwait()
+        val today = LocalDate.now()
+        val range = if (period.needsDayFilter()) period.range(today) else null
+        val targetMonths = when {
+            range != null -> allMonths().filter { month ->
+                val start = month.atDay(1)
+                val end = month.atEndOfMonth()
+                !(end < range.first || start > range.second)
+            }
+            else -> allMonths().filter { period.covers(it, today) }
+        }
+
+        val dayMs = TreeMap<LocalDate, Long>()
+        val firstSongDay = HashMap<String, LocalDate>()
+        val firstArtistDay = HashMap<String, LocalDate>()
+
+        targetMonths.forEach { month ->
+            val fallbackDate = month.atDay(1)
+            bucketsOf(month).forEach { bucket ->
+                bucket.days.forEach { (dayNum, ms) ->
+                    if (ms <= 0L) return@forEach
+                    val date = runCatching { month.atDay(dayNum) }.getOrNull() ?: return@forEach
+                    if (range != null && (date < range.first || date > range.second)) return@forEach
+                    dayMs[date] = (dayMs[date] ?: 0L) + ms
+                }
+
+                bucket.tracks.forEach { track ->
+                    val k = mergeKey(track)
+                    val earliest = track.days.entries
+                        .filter { it.value.ms > 0L || it.value.plays > 0 }
+                        .mapNotNull { runCatching { LocalDate.parse(it.key) }.getOrNull() }
+                        .filter { range == null || (it >= range.first && it <= range.second) }
+                        .minOrNull()
+                        ?: if (range == null && (track.ms > 0L || track.plays > 0)) fallbackDate else null
+                    if (earliest != null) {
+                        val prev = firstSongDay[k]
+                        if (prev == null || earliest < prev) firstSongDay[k] = earliest
+                    }
+                }
+
+                bucket.artists.forEach { artist ->
+                    val lead = (primaryArtist(artist.name) ?: artist.name).lowercase(Locale.ROOT)
+                    val earliest = artist.days.entries
+                        .filter { it.value.ms > 0L || it.value.plays > 0 }
+                        .mapNotNull { runCatching { LocalDate.parse(it.key) }.getOrNull() }
+                        .filter { range == null || (it >= range.first && it <= range.second) }
+                        .minOrNull()
+                        ?: if (range == null && (artist.ms > 0L || artist.plays > 0)) fallbackDate else null
+                    if (earliest != null) {
+                        val prev = firstArtistDay[lead]
+                        if (prev == null || earliest < prev) firstArtistDay[lead] = earliest
+                    }
+                }
+            }
+        }
+
+        val minuteDates = HashMap<Int, LocalDate>()
+        val sortedMinTiers = minuteTiers.sorted()
+        var cumMs = 0L
+        var minPtr = 0
+        for ((date, ms) in dayMs) {
+            cumMs += ms
+            val cumMins = (cumMs / 60_000L).toInt()
+            while (minPtr < sortedMinTiers.size && cumMins >= sortedMinTiers[minPtr]) {
+                minuteDates[sortedMinTiers[minPtr]] = date
+                minPtr++
+            }
+        }
+
+        val songDates = HashMap<Int, LocalDate>()
+        val sortedSongTiers = songTiers.sorted()
+        val songsByDate = firstSongDay.values.sorted()
+        for (tier in sortedSongTiers) {
+            if (songsByDate.size >= tier) {
+                songDates[tier] = songsByDate[tier - 1]
+            }
+        }
+
+        val artistDates = HashMap<Int, LocalDate>()
+        val sortedArtistTiers = artistTiers.sorted()
+        val artistsByDate = firstArtistDay.values.sorted()
+        for (tier in sortedArtistTiers) {
+            if (artistsByDate.size >= tier) {
+                artistDates[tier] = artistsByDate[tier - 1]
+            }
+        }
+
+        MilestoneTimeline(
+            minuteDates = minuteDates,
+            songDates = songDates,
+            artistDates = artistDates,
+        )
+    }
+
     /** This device's copy of [month], then every other device's. See [summary]. */
     private fun bucketsOf(month: YearMonth): List<StoredBucket> =
         listOfNotNull(read(month.toString())) + PeerListening.buckets(month.toString())
@@ -743,11 +850,14 @@ object ListeningStats {
                         .thenByDescending { it.second.second })
                     .map { (entry, msPlays) ->
                         val (ms, plays) = msPlays
+                        val bid = entry.id ?: ArtistFacts.browseIdFor(entry.name)
                         RankedEntry(
                             title = entry.name,
                             subtitle = entry.sub,
-                            artworkUrl = ArtistFacts.imageFor(entry.name) ?: entry.art,
-                            browseId = entry.id ?: ArtistFacts.browseIdFor(entry.name),
+                            artworkUrl = ArtistFacts.imageFor(entry.name)
+                                ?: bid?.let { AppleArtistArtRepository.cached(it)?.heroUrl }
+                                ?: entry.art,
+                            browseId = bid,
                             ms = ms,
                             plays = plays,
                         )
@@ -756,11 +866,14 @@ object ListeningStats {
                 artists.values
                     .sortedWith(compareByDescending<NameEntry> { it.ms }.thenByDescending { it.plays })
                     .map {
+                        val bid = it.id ?: ArtistFacts.browseIdFor(it.name)
                         RankedEntry(
                             title = it.name,
                             subtitle = it.sub,
-                            artworkUrl = ArtistFacts.imageFor(it.name) ?: it.art,
-                            browseId = it.id ?: ArtistFacts.browseIdFor(it.name),
+                            artworkUrl = ArtistFacts.imageFor(it.name)
+                                ?: bid?.let { id -> AppleArtistArtRepository.cached(id)?.heroUrl }
+                                ?: it.art,
+                            browseId = bid,
                             ms = it.ms,
                             plays = it.plays,
                         )
@@ -804,7 +917,11 @@ object ListeningStats {
             // playing the music, which is no help to someone who has just
             // installed a build that started collecting them.
             rankedArtists.take(ARTISTS_TO_RESOLVE)
-                .filter { it.artworkUrl == null || it.browseId == null }
+                .filter {
+                    ArtistFacts.imageFor(it.title) == null ||
+                        it.browseId == null ||
+                        (ArtistFacts.genresAvailable && ArtistFacts.genresFor(it.title).isEmpty())
+                }
                 .forEach { ArtistFacts.noticed(it.title) }
 
             val rankedGenres = genreMs.entries
@@ -1236,3 +1353,10 @@ data class ReplaySummary(
         .maxByOrNull { it.value }
         ?.index
 }
+
+/** Unlock dates computed chronologically from stored listening buckets. */
+data class MilestoneTimeline(
+    val minuteDates: Map<Int, LocalDate> = emptyMap(),
+    val songDates: Map<Int, LocalDate> = emptyMap(),
+    val artistDates: Map<Int, LocalDate> = emptyMap(),
+)

@@ -18,59 +18,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.Locale
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * What the Replay knows about an artist beyond their name: their picture, their
+ * What the Replay knows about an artist beyond their name: their portrait, their
  * page, and what kind of music they make.
- *
- * ## Why any of this needs looking up
- *
- * Listening is counted per *name*, because a name is the only thing every track
- * carries — see [ListeningStats]. That is enough to rank artists and nothing
- * else. Three things the artist chart wants are simply not in the listening:
- *
- *  - **A picture of the artist.** Every track carries its own sleeve, and using
- *    that gave an artist chart illustrated with album covers — the same cover as
- *    the song chart above it, which reads as the page having drawn the wrong
- *    list rather than as a deliberate choice.
- *  - **A page to open.** A browse id only rides along when the row that queued
- *    the track happened to have one, which for a home-feed card or an AutoPlay
- *    suggestion it does not.
- *  - **A genre.** Nothing this app already talks to states one. YouTube Music's
- *    browse responses carry none — an album page bills itself "Album • 2023" —
- *    and the source modules hand back audio, not taxonomy.
- *
- * ## One store, two sources, two gates
- *
- * The picture and the page come from a YouTube Music artist search, which this
- * app is already talking to constantly and which is therefore not worth a
- * setting. The genre comes from Last.fm's `artist.getTopTags`, which is a
- * different service and *is* a setting ([AppSettings.replayGenres]): it sends an
- * artist's name and nothing else — no track, no time, no id, no indication that
- * anything was played — and turned off, the genre chart simply isn't drawn while
- * every other chart is unaffected.
- *
- * Both are asked once per artist and kept on this device for good, so the cost
- * is a couple of requests the first time somebody new turns up.
- *
- * ## Why the tags are filtered rather than used
- *
- * Last.fm tags are folksonomy, not taxonomy: alongside "shoegaze" sit "seen
- * live", "favourites", "albums i own" and several thousand more that describe
- * the tagger rather than the music. Taking the top tag verbatim produces a chart
- * whose leading genre is "awesome". So a tag only counts if it matches
- * [VOCABULARY] — a fixed list of things that are actually genres — and an artist
- * with no matching tag contributes nothing rather than a wrong answer.
  */
 object ArtistFacts {
 
@@ -90,14 +53,6 @@ object ArtistFacts {
 
     private var dirty = false
 
-    /**
-     * Bumped whenever a lookup lands.
-     *
-     * The Replay reads these facts once, while it is building its charts, so a
-     * picture that arrives a second after the page opened would otherwise not
-     * appear until the page was opened again — which for a page opened a few
-     * times a year means never. Watching this lets it rebuild.
-     */
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
@@ -107,10 +62,6 @@ object ArtistFacts {
             load()
             worker()
         }
-        // Writes are on a timer rather than one per answer. The cache holds
-        // every artist ever played, so rewriting it after each lookup meant a
-        // few hundred kilobytes per artist during a backfill — for a file that
-        // is only read once, at launch.
         scope.launch {
             while (true) {
                 delay(SAVE_INTERVAL_MS)
@@ -121,34 +72,26 @@ object ArtistFacts {
 
     private val ready: Boolean get() = this::file.isInitialized
 
-    /** Whether a genre chart can be drawn at all on this build and these settings. */
+    /** Whether a genre chart can be drawn (works even without a Last.fm key via iTunes Search). */
     val genresAvailable: Boolean
-        get() = AppSettings.replayGenres.value && BuildConfig.LASTFM_API_KEY.isNotBlank()
+        get() = AppSettings.replayGenres.value
 
     // ── Reading ─────────────────────────────────────────────────────────────
-    //
-    // None of these reach the network. The Replay is drawn from what is already
-    // known, and an artist that isn't yet simply keeps the track's sleeve and no
-    // genre this time round. Asking here would put a round trip per artist
-    // behind a page that opens with fifty of them on it.
 
     fun genresFor(artist: String): List<String> {
         if (!genresAvailable) return emptyList()
         return known[key(artist)]?.genres.orEmpty()
     }
 
-    /** A picture of the artist, or null to fall back to whatever the row has. */
-    fun imageFor(artist: String): String? = known[key(artist)]?.image
+    /** A portrait of the artist, or null to fall back to whatever the row has. */
+    fun imageFor(artist: String): String? = known[key(artist)]?.image?.takeIf { it.isNotBlank() }
 
     /** The artist's page, so a chart row opens it without searching first. */
-    fun browseIdFor(artist: String): String? = known[key(artist)]?.browseId
+    fun browseIdFor(artist: String): String? = known[key(artist)]?.browseId?.takeIf { it.isNotBlank() }
 
     /**
-     * An artist was played. Looks them up if anything about them is missing.
-     *
-     * Called from the recording path rather than from the Replay page, so the
-     * answers accumulate quietly while music plays and the page has them in hand
-     * when it opens.
+     * An artist was played or displayed on Replay. Looks them up if their
+     * portrait, page, or genres are still missing.
      */
     fun noticed(artist: String) {
         if (!ready) return
@@ -160,32 +103,20 @@ object ArtistFacts {
         requests.trySend(artist.trim())
     }
 
-    /** What is still worth asking about for this artist. */
     private fun StoredArtist.wants(): Boolean {
-        // A miss is remembered too, or an artist neither service has heard of is
-        // asked about on every play forever. It expires, because the reason for
-        // a miss is as often a dropped connection as an unknown artist.
-        val wantsCard = browseId == null &&
-            System.currentTimeMillis() - cardAt > TimeUnit.DAYS.toMillis(RETRY_DAYS)
-        val wantsGenres = genresAvailable && genres.isEmpty() &&
-            System.currentTimeMillis() - genresAt > TimeUnit.DAYS.toMillis(RETRY_DAYS)
-        return wantsCard || wantsGenres
+        val now = System.currentTimeMillis()
+        val wantsImage = image.isNullOrBlank() && now - cardAt > RETRY_MISS_MS
+        val wantsBrowse = browseId.isNullOrBlank() && now - cardAt > TimeUnit.DAYS.toMillis(RETRY_DAYS)
+        val wantsGenres = genresAvailable && genres.isEmpty() && now - genresAt > RETRY_MISS_MS
+        return wantsImage || wantsBrowse || wantsGenres
     }
 
     // ── The lookups ─────────────────────────────────────────────────────────
 
-    /**
-     * One artist at a time, spaced out.
-     *
-     * Serial and slow on purpose: this is background enrichment for a page that
-     * may not be opened for months, and it shares [Http.client] and the Innertube
-     * session with playback. Nothing here is worth a millisecond of a stream's
-     * latency.
-     */
     private suspend fun worker() {
         for (name in requests) {
             val existing = known[key(name)]
-            if (existing?.browseId == null) {
+            if (existing?.image.isNullOrBlank() || existing?.browseId.isNullOrBlank()) {
                 runCatching { fetchCard(name) }
                     .onFailure { Log.w(TAG, "Artist lookup failed for $name", it) }
             }
@@ -193,77 +124,159 @@ object ArtistFacts {
                 runCatching { fetchGenres(name) }
                     .onFailure { Log.w(TAG, "Genre lookup failed for $name", it) }
             }
-            // Published straight away so an open Replay picks the answer up;
-            // the disk copy follows on its own timer, above.
             _revision.value++
             delay(REQUEST_SPACING_MS)
         }
     }
 
     /**
-     * The artist's picture and page, off a YouTube Music artist search.
-     *
-     * A search rather than a browse, because a browse needs the id and the id is
-     * half of what this is for. The top artist hit for a name is the artist:
-     * that is the same lookup the app already makes to find a video's catalogue
-     * release, and the same one a person would make.
+     * Resolves the artist's portrait and browse page.
+     * Uses YouTube Music's own artist avatar first (matching the artist avatar
+     * shown inside the app), and falls back to Apple Music's public artist header
+     * portrait if YouTube Music search misses.
      */
     private suspend fun fetchCard(name: String) {
-        val hit = YtMusicRepository.search(name, SearchFilter.ARTISTS).getOrNull()
+        val results = YtMusicRepository.search(name, SearchFilter.ARTISTS).getOrNull()
             ?.filterIsInstance<SearchResult.Browse>()
-            ?.firstOrNull()
-            ?.item
+            .orEmpty()
+
+        val targetNorm = normalizeName(name)
+        val hit = results.firstOrNull { it.item.title.equals(name, ignoreCase = true) }?.item
+            ?: results.firstOrNull { normalizeName(it.item.title) == targetNorm }?.item
+            ?: results.firstOrNull()?.item?.takeIf {
+                val cand = normalizeName(it.title)
+                cand.isNotEmpty() && (cand.startsWith(targetNorm) || targetNorm.startsWith(cand))
+            }
+
+        var resolvedImage = hit?.thumbnailUrl?.takeIf { it.isNotBlank() }
+        val resolvedBrowseId = hit?.browseId?.takeIf { it.isNotBlank() }
+
+        if (resolvedImage == null) {
+            resolvedImage = runCatching { fetchAppleArtistPortrait(name) }.getOrNull()
+        }
+
         val entry = known[key(name)] ?: StoredArtist(key = key(name))
         known[key(name)] = entry.copy(
-            // Only when the hit is actually this artist. A search for a name
-            // nobody has heard of still returns *something*, and filing a
-            // stranger's photograph under someone else's name is worse than
-            // keeping the sleeve.
-            image = hit?.thumbnailUrl?.takeIf { hit.title.equals(name, ignoreCase = true) }
-                ?: entry.image,
-            browseId = hit?.browseId?.takeIf { hit.title.equals(name, ignoreCase = true) }
-                ?: entry.browseId,
+            image = resolvedImage ?: entry.image,
+            browseId = resolvedBrowseId ?: entry.browseId,
             cardAt = System.currentTimeMillis(),
         )
         dirty = true
     }
 
+    private fun fetchAppleArtistPortrait(name: String): String? {
+        val searchUrl = "https://itunes.apple.com/search?term=${Uri.encode(name)}&entity=musicArtist&limit=5"
+        val searchBody = httpGet(searchUrl, BROWSER_UA) ?: return null
+        val results = JSONObject(searchBody).optJSONArray("results") ?: return null
+        val targetNorm = normalizeName(name)
+        var pageUrl: String? = null
+        for (i in 0 until results.length()) {
+            val r = results.getJSONObject(i)
+            val rName = r.optString("artistName")
+            if (normalizeName(rName) == targetNorm) {
+                pageUrl = r.optString("artistLinkUrl").substringBefore('?').takeIf { it.isNotBlank() }
+                break
+            }
+        }
+        if (pageUrl == null) return null
+        val html = httpGet(pageUrl, BROWSER_UA) ?: return null
+        val marker = html.indexOf("id=\"serialized-server-data\"")
+        if (marker < 0) return null
+        val start = html.indexOf('>', marker) + 1
+        val end = html.indexOf("</script>", start)
+        if (start <= 0 || end < 0) return null
+        val header = findAppleHeader(JSONObject("{\"d\":${html.substring(start, end)}}").get("d")) ?: return null
+        val hero = (header.optJSONObject("artwork") ?: header.optJSONObject("colorBackdropArtwork"))
+            ?.optJSONObject("dictionary") ?: return null
+        val template = hero.optString("url")
+        if (template.isBlank() || !template.contains("{w}")) return null
+        return template
+            .replace("{w}", "600")
+            .replace("{h}", "600")
+            .replace("{c}", "bb")
+            .replace("{f}", "jpg")
+    }
+
+    private fun findAppleHeader(node: Any?): JSONObject? {
+        when (node) {
+            is JSONObject -> {
+                if (node.has("artistLogo")) return node
+                val keys = node.keys()
+                while (keys.hasNext()) findAppleHeader(node.opt(keys.next()))?.let { return it }
+            }
+            is JSONArray -> for (i in 0 until node.length()) findAppleHeader(node.opt(i))?.let { return it }
+        }
+        return null
+    }
+
     private fun fetchGenres(name: String) {
-        val url = "https://ws.audioscrobbler.com/2.0/?method=artist.gettoptags" +
-            "&artist=${Uri.encode(name)}" +
-            "&api_key=${Uri.encode(BuildConfig.LASTFM_API_KEY)}" +
-            "&autocorrect=1&format=json"
-        val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        val body = Http.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return
-            response.body?.string()
-        } ?: return
+        var genres: List<String> = emptyList()
 
-        val tags = runCatching {
-            Json.parseToJsonElement(body).jsonObject["toptags"]
-                ?.jsonObject?.get("tag")?.jsonArray
-                ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.content }
-        }.getOrNull().orEmpty()
+        if (BuildConfig.LASTFM_API_KEY.isNotBlank()) {
+            val url = "https://ws.audioscrobbler.com/2.0/?method=artist.gettoptags" +
+                "&artist=${Uri.encode(name)}" +
+                "&api_key=${Uri.encode(BuildConfig.LASTFM_API_KEY)}" +
+                "&autocorrect=1&format=json"
+            val body = httpGet(url, USER_AGENT)
+            if (body != null) {
+                val tags = runCatching {
+                    Json.parseToJsonElement(body).jsonObject["toptags"]
+                        ?.jsonObject?.get("tag")?.jsonArray
+                        ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.content }
+                }.getOrNull().orEmpty()
+                genres = tags.asSequence()
+                    .mapNotNull { canonical(it) }
+                    .distinct()
+                    .take(MAX_GENRES_PER_ARTIST)
+                    .toList()
+            }
+        }
 
-        val genres = tags.asSequence()
-            .mapNotNull { canonical(it) }
-            .distinct()
-            .take(MAX_GENRES_PER_ARTIST)
-            .toList()
+        if (genres.isEmpty()) {
+            genres = fetchItunesGenres(name)
+        }
 
         val entry = known[key(name)] ?: StoredArtist(key = key(name))
-        known[key(name)] = entry.copy(genres = genres, genresAt = System.currentTimeMillis())
+        known[key(name)] = entry.copy(
+            genres = if (genres.isNotEmpty()) genres else entry.genres,
+            genresAt = System.currentTimeMillis(),
+        )
         dirty = true
     }
 
-    /**
-     * A tag as a genre, or null if it isn't one.
-     *
-     * Matched against [VOCABULARY] after normalising punctuation and a handful
-     * of spellings that are the same genre — "hip-hop" and "hip hop", "r&b" and
-     * "rnb" — because splitting one genre across two rows is the same failure as
-     * admitting "seen live", just less obvious on the page.
-     */
+    private fun fetchItunesGenres(name: String): List<String> {
+        val url = "https://itunes.apple.com/search?term=${Uri.encode(name)}&entity=musicArtist&limit=5"
+        val body = httpGet(url, USER_AGENT) ?: return emptyList()
+        val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return emptyList()
+        val targetNorm = normalizeName(name)
+        var primary: String? = null
+        for (i in 0 until results.length()) {
+            val obj = results.getJSONObject(i)
+            val cand = obj.optString("artistName")
+            val g = obj.optString("primaryGenreName").trim()
+            if (g.isEmpty()) continue
+            if (normalizeName(cand) == targetNorm) {
+                primary = g
+                break
+            }
+            if (primary == null) primary = g
+        }
+        val raw = primary ?: return emptyList()
+        val mapped = canonical(raw)
+        if (mapped != null) return listOf(mapped)
+        return if (!raw.equals("Music", ignoreCase = true) && raw.length <= 28) listOf(raw) else emptyList()
+    }
+
+    private fun httpGet(url: String, userAgent: String): String? {
+        val request = Request.Builder().url(url).header("User-Agent", userAgent).build()
+        return Http.client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) null else response.body?.string()
+        }
+    }
+
+    private fun normalizeName(raw: String): String =
+        raw.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+
     private fun canonical(tag: String): String? {
         val cleaned = tag.trim().lowercase(Locale.ROOT)
             .replace('-', ' ')
@@ -320,20 +333,16 @@ object ArtistFacts {
     private const val TAG = "BitChordArtists"
     private const val FILE_NAME = "artist_facts.json"
     private const val USER_AGENT = "BitChord/${BuildConfig.VERSION_NAME}"
+    private const val BROWSER_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     private const val MAX_NAME_LENGTH = 120
     private const val MAX_GENRES_PER_ARTIST = 2
     private const val MAX_ARTISTS = 4_000
-    private const val REQUEST_SPACING_MS = 1_500L
+    private const val REQUEST_SPACING_MS = 450L
     private const val SAVE_INTERVAL_MS = 5_000L
+    private const val RETRY_MISS_MS = 5 * 60 * 1_000L
     private const val RETRY_DAYS = 14L
 
-    /**
-     * Genres whose display name isn't just their words capitalised.
-     *
-     * Declared before [VOCABULARY] because that is where it is read: an object's
-     * properties initialise in source order, and a lookup table consulted by an
-     * earlier initialiser is still null when it runs.
-     */
     private val SPELLINGS = mapOf(
         "randb" to "R&B",
         "edm" to "EDM",
@@ -350,15 +359,6 @@ object ArtistFacts {
         "bossa nova" to "Bossa Nova",
     )
 
-    /**
-     * The genres a chart may name, mapped from their normalised form to how they
-     * are spelt on screen.
-     *
-     * A fixed list rather than a heuristic because the failure mode of a
-     * heuristic here is silent and permanent: a tag that slips through becomes a
-     * row on someone's Replay, and there is no signal anywhere that it was
-     * wrong. Adding to this list is cheap; letting it grow itself is not.
-     */
     private val VOCABULARY: Map<String, String> = listOf(
         "pop", "rock", "hip hop", "rap", "randb", "soul", "funk", "jazz", "blues",
         "country", "folk", "indie", "indie pop", "indie rock", "alternative",
@@ -384,14 +384,16 @@ object ArtistFacts {
         }
     }
 
-    /** Tags that are a genre in [VOCABULARY] under another name. */
     private val ALIASES = mapOf(
         "rnb" to "randb",
         "r and b" to "randb",
         "rhythm and blues" to "randb",
         "contemporary randb" to "randb",
+        "randbsoul" to "randb",
+        "r and b soul" to "randb",
         "hiphop" to "hip hop",
         "hip hop rap" to "hip hop",
+        "hip hoprap" to "hip hop",
         "lofi" to "lo fi",
         "lo fi hip hop" to "lo fi",
         "chillhop" to "lo fi",

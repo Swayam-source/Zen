@@ -120,6 +120,9 @@ fun ReplayScreen(
     val topArtists = stringResource(R.string.top_artists)
     val topAlbums = stringResource(R.string.top_albums)
     val topGenres = stringResource(R.string.top_genres)
+    var showAllMilestones by rememberSaveable { mutableStateOf(false) }
+    var inspectedMilestoneId by rememberSaveable { mutableStateOf<String?>(null) }
+    val milestones = rememberMilestones(summary)
 
     // Library cards open this same page, but category cards should land on the
     // corresponding chart rather than making the user find it again. Wait for
@@ -228,6 +231,15 @@ fun ReplayScreen(
                             onOpenAlbum(album.browseId, album.title, album.subtitle, album.artworkUrl)
                         },
                     )
+                    if (milestones.isNotEmpty()) {
+                        item("milestones") {
+                            ReplayMilestonesSection(
+                                badges = milestones,
+                                onOpenAll = { showAllMilestones = true },
+                                onSelectBadge = { inspectedMilestoneId = it.id },
+                            )
+                        }
+                    }
                     if (summary.genres.isNotEmpty()) {
                         chart(
                             key = "genres",
@@ -259,6 +271,23 @@ fun ReplayScreen(
             }
         }
 
+        if (showAllMilestones && summary != null) {
+            MilestonesFullScreenDialog(
+                periodSubtitle = summary.localizedLabel(context),
+                badges = milestones,
+                onSelectBadge = { inspectedMilestoneId = it.id },
+                onDismiss = { showAllMilestones = false },
+            )
+        }
+
+        val inspectedBadge = inspectedMilestoneId?.let { id -> milestones.firstOrNull { it.id == id } }
+        if (inspectedBadge != null && summary != null) {
+            MilestoneInspectDialog(
+                badge = inspectedBadge,
+                periodSubtitle = summary.localizedLabel(context),
+                onDismiss = { inspectedMilestoneId = null },
+            )
+        }
     }
 }
 

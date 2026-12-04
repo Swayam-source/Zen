@@ -1286,7 +1286,7 @@ internal fun SongMosaicRevealSlide(
         progress.snapTo(0f)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 2_050, easing = LinearEasing),
+            animationSpec = tween(durationMillis = 3_600, easing = LinearEasing),
         )
         revealed = true
     }
@@ -1329,21 +1329,21 @@ internal fun SongMosaicRevealSlide(
                                 .graphicsLayer {
                                     val t = progress.value
                                     if (isWinner) {
-                                        val lock = easeOutBackLocal(((t - 0.64f) / 0.17f).coerceIn(0f, 1f))
-                                        val fadeOut = easeOutCubicLocal(((t - 0.80f) / 0.12f).coerceIn(0f, 1f))
+                                        val lock = easeOutBackLocal(((t - 0.66f) / 0.16f).coerceIn(0f, 1f))
+                                        val fadeOut = easeOutCubicLocal(((t - 0.82f) / 0.11f).coerceIn(0f, 1f))
                                         val s = (0.96f + 1.04f * lock) * (1f + 0.12f * fadeOut)
                                         scaleX = s
                                         scaleY = s
                                         alpha = (0.55f + 0.45f * lock) * (1f - fadeOut)
                                     } else {
-                                        val w1 = ((t - p1) / 0.18f).let { u ->
+                                        val w1 = ((t - p1) / 0.24f).let { u ->
                                             if (u in 0f..1f) sin(u * PI.toFloat()) else 0f
                                         }
-                                        val w2 = ((t - p2) / 0.16f).let { u ->
+                                        val w2 = ((t - p2) / 0.22f).let { u ->
                                             if (u in 0f..1f) sin(u * PI.toFloat()) else 0f
                                         }
                                         val wave = maxOf(w1, w2)
-                                        val dim = easeOutCubicLocal(((t - 0.62f) / 0.14f).coerceIn(0f, 1f))
+                                        val dim = easeOutCubicLocal(((t - 0.64f) / 0.15f).coerceIn(0f, 1f))
                                         val s = (0.96f + 0.22f * wave) * (1f - 0.08f * dim)
                                         scaleX = s
                                         scaleY = s
@@ -1384,7 +1384,7 @@ internal fun SongMosaicRevealSlide(
                     end = 24.dp,
                 )
                 .graphicsLayer {
-                    val raw = ((progress.value - 0.79f) / 0.21f).coerceIn(0f, 1f)
+                    val raw = ((progress.value - 0.81f) / 0.19f).coerceIn(0f, 1f)
                     val eased = easeOutBackLocal(raw)
                     alpha = easeOutCubicLocal((raw * 1.45f).coerceAtMost(1f))
                     val s = 0.76f + 0.24f * eased
