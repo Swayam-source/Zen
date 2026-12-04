@@ -1332,14 +1332,24 @@ object Downloads {
         // Keep Opus for app-private downloads, but pin exported downloads to
         // AAC-in-MP4 for both the initial resolve and any mid-transfer retry.
         val requireM4a = AppSettings.exportDownloads.value
-        val stream = StreamResolver.resolveForDownload(track.videoId, quality.maxKbps, requireM4a)
+        var resolvedRequireM4a = requireM4a
+        val stream = try {
+            StreamResolver.resolveForDownload(track.videoId, quality.maxKbps, requireM4a)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!requireM4a) throw e
+            Log.w(TAG, "${track.videoId}: no M4A export stream (${e.message}); falling back to app-private Opus/WebM")
+            resolvedRequireM4a = false
+            StreamResolver.resolveForDownload(track.videoId, quality.maxKbps, false)
+        }
         return Route(
             extension = stream.downloadExtension,
             mimeType = stream.downloadMimeType,
             describe = "${stream.kbps}kbps ${stream.mimeType}",
             downloadFormat = youtubeDownloadBadge(stream.downloadExtension, stream.kbps),
             write = { sink, onProgress ->
-                Downloader.fetch(track.videoId, stream, quality.maxKbps, requireM4a, sink, onProgress)
+                Downloader.fetch(track.videoId, stream, quality.maxKbps, resolvedRequireM4a, sink, onProgress)
             },
         )
     }
@@ -1421,7 +1431,6 @@ object Downloads {
      * [routeFor] gives.
      */
     private fun cachedRoute(copy: AudioCache.CompleteCopy): Route? {
-        if (copy.extension == "webm" && AppSettings.exportDownloads.value) return null
         return Route(
             extension = copy.extension,
             mimeType = copy.mimeType,

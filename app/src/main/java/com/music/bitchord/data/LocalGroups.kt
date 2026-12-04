@@ -123,6 +123,24 @@ object LocalGroups {
      * Releases lead within their own alphabetical run rather than being sorted
      * together, because a tag grouping is a guess and a recorded release is not.
      */
+    /** All downloaded playlists and albums, each opening as its own offline page. */
+    fun collectionsOf(collections: List<DownloadedCollection>): List<LocalGroup> =
+        collections
+            .map { collection ->
+                LocalGroup(
+                    browseId = Downloads.pageIdFor(collection.id),
+                    title = collection.title,
+                    subtitle = collection.subtitle.ifBlank {
+                        if (collection.playlist) "" else collection.songs.firstOrNull()?.artist.orEmpty()
+                    },
+                    thumbnailUrl = collection.thumbnailUrl,
+                    type = if (collection.playlist) BrowseType.PLAYLIST else BrowseType.ALBUM,
+                    songs = collection.songs,
+                    downloadId = collection.id,
+                )
+            }
+            .sortedBy { it.title.lowercase(Locale.ROOT) }
+
     /** Downloaded playlists, each opening as its own offline playlist page. */
     fun playlistsOf(collections: List<DownloadedCollection>): List<LocalGroup> =
         collections

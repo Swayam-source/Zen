@@ -707,42 +707,55 @@ object StreamResolver {
         withContext(TrackLog.about(videoId)) {
             init
 
-            // Whether any client offered AAC at all, as distinct from whether one
-            // could be turned into a working URL. Those are different failures and
-            // only one of them is worth telling someone to try again about: a track
-            // no client has an MP4 for will not have one in five minutes either,
-            // while an MP4 that won't probe is a bad afternoon on Google's side.
             var offered = false
 
-            // InnerTubeX hands back its best rung of the container asked for, and
-            // has no ceiling of its own. Within the setting's ceiling it is the
-            // answer; above it (best Opus over Standard's 128kbps) extraction
-            // below can pick the lower rung, and this is kept as the fallback.
-            val found = innerTubeXStreamAllowingUploads(videoId, maxKbps, requireM4a)
-                ?.takeIf { if (requireM4a) it.downloadExtension == "m4a" else it.downloadExtension == "webm" }
+            // InnerTubeX hands back its best rung of the container asked for.
+            // When app-private downloads are active (requireM4a == false), Opus/WebM
+            // is preferred, but a working M4A stream is still valid and kept as a
+            // fallback instead of being discarded.
+            val initial = innerTubeXStreamAllowingUploads(videoId, maxKbps, requireM4a)
+            val found = initial?.takeIf {
+                if (requireM4a) it.downloadExtension == "m4a" else it.downloadExtension == "webm"
+            }
+            val fallbackInnerTube = if (!requireM4a && found == null) {
+                initial?.takeIf { it.downloadExtension == "m4a" }
+            } else {
+                null
+            }
             if (found != null) {
                 offered = true
                 if (found.kbps <= maxKbps) return@withContext found
                 TrackLog.d(TAG, "InnerTubeX's ${found.kbps}kbps is over the ${maxKbps}kbps download ceiling for $videoId")
             }
 
-            // The failsafe changes how the URL is found, not which container the
-            // destination can accept.
+            // Failsafe extraction via NewPipe. When requireM4a == false, prefer
+            // WebM/Opus, then fall back to M4A (or any progressive audio) so tracks
+            // without an Opus rung still download cleanly.
             val format = if (requireM4a) "MP4" else "Opus"
             if (found == null) TrackLog.w(TAG, "InnerTubeX found no usable $format for $videoId; extracting")
             runCatching {
                 newPipeStream(videoId) { candidates ->
-                    // Capped the same way as the player-response selection, off
-                    // the same setting, or the failsafe would quietly hand back
-                    // a rendition the user said they didn't want to keep.
-                    val matching = candidates.filter {
-                        if (requireM4a) it.second.isM4a else it.second.isWebmOpus
+                    val matching = if (requireM4a) {
+                        candidates.filter { it.second.isM4a }
+                    } else {
+                        candidates.filter { it.second.isWebmOpus }
+                            .ifEmpty { candidates.filter { it.second.isM4a } }
+                            .ifEmpty { candidates }
                     }
                     underCeiling(matching, maxKbps)
                         ?.also { offered = true }
                 }
             }.onSuccess { return@withContext it }
                 .onFailure { TrackLog.w(TAG, "extraction found no $format for $videoId: ${it.message}") }
+
+            // If Opus wasn't available for an app-private download, accept an M4A
+            // stream from InnerTubeX (either already returned or explicitly requested).
+            if (!requireM4a) {
+                fallbackInnerTube?.let { return@withContext it }
+                innerTubeXStreamAllowingUploads(videoId, maxKbps, requireM4a = true)
+                    ?.takeIf { it.downloadExtension == "m4a" }
+                    ?.let { return@withContext it }
+            }
 
             // A rung above the ceiling beats no download at all; extraction does the same.
             found?.let { return@withContext it }

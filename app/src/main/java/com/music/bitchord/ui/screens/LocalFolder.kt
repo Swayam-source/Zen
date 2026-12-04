@@ -297,7 +297,7 @@ fun rememberLocalFolderGroups(
             subtitle.contains(query, ignoreCase = true) ||
             (folder.isDownloadsFolder && this.songs.any { it.matchesSearch(query) })
         if (folder.isDownloadsFolder) {
-            return@remember LocalGroups.playlistsOf(folder.collections).filter { it.matches() }
+            return@remember LocalGroups.collectionsOf(folder.collections).filter { it.matches() }
         }
         when (tab) {
             LocalFolderTab.SONGS -> emptyList()
@@ -347,7 +347,7 @@ internal fun LazyListScope.localFolderItems(
                     if (query.isNotBlank()) {
                         stringResource(R.string.nothing_matches, query)
                     } else {
-                        "No downloaded playlists yet"
+                        "No downloaded playlists or albums yet"
                     },
                 )
             }
@@ -1035,7 +1035,7 @@ internal fun LocalFolderSelectionBar(
         IconButton(
             onClick = {
                 if (folder.isDownloadsFolder) {
-                    LocalGroups.playlistsOf(folder.collections).forEach { state.select(it) }
+                    LocalGroups.collectionsOf(folder.collections).forEach { state.select(it) }
                 }
                 state.selectAll(songs)
             },

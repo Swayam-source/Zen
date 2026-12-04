@@ -606,8 +606,13 @@ fun DetailScreen(
                         onArtistClick = onArtistClick.takeIf { folder == null },
                         onToggleLibrary = onToggleLibrary,
                         onDownloadAll = folder?.onDownload?.let { download -> { download(songs) } },
-                        downloadsPlaylistCount = if (folder?.isDownloadsFolder == true) {
-                            folder.collections.count { it.playlist }
+                        downloadsSummary = if (folder?.isDownloadsFolder == true) {
+                            val playlists = folder.collections.count { it.playlist }
+                            val albums = folder.collections.count { !it.playlist }
+                            buildList {
+                                if (playlists > 0) add(if (playlists == 1) "1 Playlist" else "$playlists Playlists")
+                                if (albums > 0) add(if (albums == 1) "1 Album" else "$albums Albums")
+                            }.joinToString(" · ").ifEmpty { "0 Downloads" }
                         } else {
                             null
                         },
@@ -732,7 +737,7 @@ fun DetailScreen(
                 is UiState.Error -> item {
                     MessageState(
                         if (folder?.isDownloadsFolder == true) {
-                            "No downloaded playlists yet"
+                            "No downloaded playlists or albums yet"
                         } else {
                             state.message
                         },
@@ -962,17 +967,12 @@ private fun ReleaseHeader(
     onToggleLibrary: (() -> Unit)?,
     /** The Cached songs folder's: saves every track on it to Downloads. Null hides it. */
     onDownloadAll: (() -> Unit)? = null,
-    /** Downloads folder only: switches the header to playlists-only mode ("X Playlists", no Play/Shuffle). */
-    downloadsPlaylistCount: Int? = null,
+    /** Downloads folder only: switches the header to collections-only mode ("X Playlists · Y Albums", no Play/Shuffle). */
+    downloadsSummary: String? = null,
 ) {
-    val isDownloadsPlaylistsOnly = downloadsPlaylistCount != null
+    val isDownloadsPlaylistsOnly = downloadsSummary != null
     val (credit, meta) = page.headerLines(songs.size, songs.playtime())
-    val displayMeta = if (isDownloadsPlaylistsOnly) {
-        val count = downloadsPlaylistCount ?: 0
-        if (count == 1) "1 Playlist" else "$count Playlists"
-    } else {
-        meta
-    }
+    val displayMeta = downloadsSummary ?: meta
     // Every row on a release carries the same credit — see [pageCredit] — so
     // the first one speaks for the whole page, the same source the rows'
     // own long-press "Open artist" already reads from.

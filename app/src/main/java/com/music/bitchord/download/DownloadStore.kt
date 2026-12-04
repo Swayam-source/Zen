@@ -154,7 +154,7 @@ object DownloadStore {
      * have one.
      */
     fun existing(context: Context, name: String): Uri? =
-        if (!AppSettings.exportDownloads.value) {
+        if (!AppSettings.exportDownloads.value || name.endsWith(".webm", ignoreCase = true)) {
             privateFile(context, name).takeIf { it.exists() }?.let(Uri::fromFile)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             mediaStoreEntry(context, name)
@@ -269,7 +269,11 @@ object DownloadStore {
      *   download cannot start rather than that it might not finish.
      */
     fun begin(context: Context, name: String, mimeType: String): Pending {
-        if (!AppSettings.exportDownloads.value) {
+        if (
+            !AppSettings.exportDownloads.value ||
+            mimeType.equals("audio/webm", ignoreCase = true) ||
+            name.endsWith(".webm", ignoreCase = true)
+        ) {
             val target = privateFile(context, name)
             val folder = target.parentFile ?: error("No download folder")
             if (!folder.exists() && !folder.mkdirs()) error("Could not create ${folder.path}")
