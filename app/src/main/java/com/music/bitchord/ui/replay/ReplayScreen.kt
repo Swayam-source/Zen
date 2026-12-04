@@ -58,12 +58,7 @@ import com.music.bitchord.R
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
-import androidx.compose.foundation.border
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.remember
-import com.music.bitchord.data.stats.ListeningAgeProfile
 import com.music.bitchord.data.stats.TrackReleaseYears
-import com.music.bitchord.data.stats.computeListeningAge
 import com.music.bitchord.data.stats.ReplayPeriod
 import com.music.bitchord.data.stats.ReplaySummary
 import com.music.bitchord.ui.components.PAGE_GUTTER
@@ -127,15 +122,12 @@ fun ReplayScreen(
     var showAllMilestones by rememberSaveable { mutableStateOf(false) }
     var inspectedMilestoneId by rememberSaveable { mutableStateOf<String?>(null) }
     val milestones = rememberMilestones(summary)
-    val yearRev by TrackReleaseYears.revision.collectAsState()
+    // Silently warm release-year cache so Listening Age is ready inside Play your Replay.
     LaunchedEffect(summary?.songs) {
         if (summary != null && !summary.isEmpty) {
             TrackReleaseYears.ensureInit(context)
             TrackReleaseYears.noticeAll(summary.songs.take(25).map { it.song })
         }
-    }
-    val listeningAge = remember(summary, yearRev) {
-        summary?.takeUnless { it.isEmpty }?.let { computeListeningAge(it) }
     }
 
     // Library cards open this same page, but category cards should land on the
@@ -249,22 +241,13 @@ fun ReplayScreen(
                         item("milestones") {
                             ReplayMilestonesSection(
                                 badges = milestones,
+                                dark = dark,
                                 onOpenAll = { showAllMilestones = true },
                                 onSelectBadge = { inspectedMilestoneId = it.id },
                             )
                         }
                     }
-                    item("habits") {
-                        Habits(
-                            summary = summary,
-                            ageProfile = listeningAge,
-                            dark = dark,
-                            onOpenListeningAge = {
-                                ReplayShareSelection.pendingStartSlide = DeckSlide.ListeningAge
-                                onOpenStory(ReplayStoryPage.HABITS)
-                            },
-                        )
-                    }
+                    item("habits") { Habits(summary, dark) }
                     item("share") {
                         ReplayActionRow(
                             Icons.Rounded.IosShare,
@@ -566,73 +549,10 @@ private fun ReplayChartRow(row: ReplayRow, circular: Boolean, dark: Boolean, onC
 // ── Tail ────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun Habits(
-    summary: ReplaySummary,
-    ageProfile: ListeningAgeProfile?,
-    dark: Boolean,
-    onOpenListeningAge: () -> Unit,
-) {
+private fun Habits(summary: ReplaySummary, dark: Boolean) {
     val context = LocalContext.current
-    val textColor = if (dark) Color.White else Color.Black
     Column(Modifier.padding(horizontal = PAGE_GUTTER + 4.dp)) {
         SectionTitleInline(stringResource(R.string.listening_shape), dark)
-        if (ageProfile != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(textColor.copy(alpha = 0.09f))
-                    .border(1.dp, textColor.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
-                    .clickable(onClick = onOpenListeningAge)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "LISTENING AGE",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.W700,
-                        letterSpacing = 1.2.sp,
-                        color = textColor.copy(alpha = 0.55f),
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = ageProfile.eraTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.W700,
-                        color = textColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "Avg release year ${ageProfile.averageYear} · Peak ${ageProfile.peakDecade}s",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = textColor.copy(alpha = 0.60f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = ageProfile.age.toString(),
-                        fontFamily = ReplayHeavyFont,
-                        fontWeight = FontWeight.W900,
-                        fontSize = 36.sp,
-                        letterSpacing = (-1.2).sp,
-                        color = textColor,
-                    )
-                    Icon(
-                        imageVector = BitChordIcons.ChevronRight,
-                        contentDescription = "Open Listening Age",
-                        tint = textColor.copy(alpha = 0.45f),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-        }
         Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatTile(stringResource(R.string.songs), summary.distinctSongs.toString(), dark, Modifier.weight(1f))

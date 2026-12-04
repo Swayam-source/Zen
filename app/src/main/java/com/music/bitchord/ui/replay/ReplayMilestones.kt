@@ -410,10 +410,13 @@ private fun formatMilestoneDate(date: LocalDate?, includeYear: Boolean = false):
 @Composable
 internal fun ReplayMilestonesSection(
     badges: List<MilestoneBadge>,
+    dark: Boolean = true,
     onOpenAll: () -> Unit,
     onSelectBadge: (MilestoneBadge) -> Unit,
 ) {
     if (badges.isEmpty()) return
+    val textColor = if (dark) Color.White else Color.Black
+    val subColor = if (dark) Color.White.copy(alpha = 0.56f) else Color.Black.copy(alpha = 0.56f)
     val unlocked = remember(badges) { badges.filter { it.unlocked } }
     val preview = remember(badges, unlocked) {
         if (unlocked.size >= 4) unlocked.take(10)
@@ -423,9 +426,7 @@ internal fun ReplayMilestonesSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp)
-            .background(Color.Black)
-            .padding(top = 20.dp, bottom = 22.dp),
+            .padding(top = 8.dp, bottom = 24.dp),
     ) {
         Row(
             modifier = Modifier
@@ -440,13 +441,13 @@ internal fun ReplayMilestonesSection(
                 fontWeight = FontWeight.W800,
                 fontSize = 22.sp,
                 letterSpacing = (-0.45).sp,
-                color = Color.White,
+                color = textColor,
             )
             Spacer(Modifier.width(4.dp))
             Icon(
                 imageVector = BitChordIcons.ChevronRight,
                 contentDescription = "All milestones",
-                tint = Color.White.copy(alpha = 0.48f),
+                tint = textColor.copy(alpha = 0.48f),
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -475,7 +476,7 @@ internal fun ReplayMilestonesSection(
                         fontWeight = FontWeight.W600,
                         fontSize = 15.sp,
                         letterSpacing = (-0.2).sp,
-                        color = Color.White,
+                        color = textColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -485,7 +486,7 @@ internal fun ReplayMilestonesSection(
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W400,
                         fontSize = 13.sp,
-                        color = Color(0xFF8E8E93),
+                        color = subColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
