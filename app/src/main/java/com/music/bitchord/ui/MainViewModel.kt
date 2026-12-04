@@ -948,7 +948,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val identity = listenerKey()
         _playlistsLoading.value = true
         viewModelScope.launch {
-            YtMusicRepository.userPlaylists().onSuccess { if (identity == listenerKey()) _playlists.value = it }
+            YtMusicRepository.userPlaylists().onSuccess { list ->
+                if (identity == listenerKey()) {
+                    _playlists.value = list.map { p ->
+                        com.music.bitchord.data.PlaylistCoverStore.getCover(p.browseId)?.let { c -> p.copy(thumbnailUrl = c) } ?: p
+                    }
+                }
+            }
             if (identity == listenerKey()) _playlistsLoading.value = false
         }
     }
@@ -2123,7 +2129,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val mappedPage = page.copy(shelves = mappedShelves)
                 if (mappedPage.isEmpty) UiState.Error(text(R.string.library_empty))
-                else UiState.Success(page.copy(likedContinuation = null))
+                else UiState.Success(mappedPage.copy(likedContinuation = null))
             },
             onFailure = { UiState.Error(it.friendly()) },
         )
