@@ -32,6 +32,22 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Configure Release Signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > zen-release.jks
+            printf 'storeFile=zen-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$RELEASE_STORE_PASSWORD" "$RELEASE_KEY_ALIAS" "$RELEASE_KEY_PASSWORD" > keystore.properties
+            keytool -list -v -keystore zen-release.jks -storepass "$RELEASE_STORE_PASSWORD" | grep -m1 "SHA1:"
+          else
+            echo "::warning::RELEASE_KEYSTORE_BASE64 not set; falling back to debug signing"
+          fi
+
       - name: Build Universal Debug APK
         env:
           DISCORD_CLIENT_ID: ${{ vars.DISCORD_CLIENT_ID || secrets.DISCORD_CLIENT_ID || '1575110541645455441' }}
