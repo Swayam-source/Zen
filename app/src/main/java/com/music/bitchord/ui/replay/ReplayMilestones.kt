@@ -9,6 +9,15 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.Typeface
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.Image
+import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -660,10 +669,16 @@ internal fun rememberMilestones(summary: ReplaySummary?): List<MilestoneBadge> {
     }
 }
 
+private val DATE_FMT_SHORT: DateTimeFormatter by lazy {
+    DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault())
+}
+private val DATE_FMT_LONG: DateTimeFormatter by lazy {
+    DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.getDefault())
+}
+
 private fun formatMilestoneDate(date: LocalDate?, includeYear: Boolean = false): String {
     if (date == null) return "In Progress"
-    val pattern = if (includeYear) "d MMMM yyyy" else "d MMMM"
-    return date.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+    return date.format(if (includeYear) DATE_FMT_LONG else DATE_FMT_SHORT)
 }
 
 // ── Replay Screen Horizontal Section ("Your Milestones >" on Pure Black) ────
@@ -682,6 +697,13 @@ internal fun ReplayMilestonesSection(
     val preview = remember(badges, unlocked) {
         if (unlocked.size >= 4) unlocked.take(10)
         else (unlocked + badges.filter { !it.unlocked }.take(6 - unlocked.size)).take(8)
+    }
+
+    val coinTypeface = rememberCoinTypeface()
+    val density = LocalDensity.current
+    val previewPx = remember(density) { bucketThumbnailPx(with(density) { 154.dp.roundToPx() }) }
+    LaunchedEffect(preview, coinTypeface, previewPx) {
+        MilestoneThumbnailCache.prewarm(preview, coinTypeface, previewPx)
     }
 
     Column(
@@ -719,15 +741,17 @@ internal fun ReplayMilestonesSection(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER + 4.dp),
             horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            items(preview, key = { it.id }) { badge ->
+            items(preview, key = { it.id }, contentType = { "milestone_row_item" }) { badge ->
                 Column(
                     modifier = Modifier
                         .width(156.dp)
                         .clickable { onSelectBadge(badge) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    LiquidGlassMedallion(
+                    CachedStaticMedallion(
                         badge = badge,
+                        typeface = coinTypeface,
+                        targetPx = previewPx,
                         modifier = Modifier.size(154.dp),
                     )
                     Spacer(Modifier.height(10.dp))
@@ -767,6 +791,8 @@ internal fun MilestonesFullScreenDialog(
     onSelectBadge: (MilestoneBadge) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val coinTypeface = rememberCoinTypeface()
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -774,103 +800,120 @@ internal fun MilestonesFullScreenDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp),
+                .background(Color.Black),
         ) {
-            Spacer(Modifier.height(10.dp))
-            Box(
+            val density = LocalDensity.current
+            val gridCellPx = remember(maxWidth, density) {
+                val cellDp = ((maxWidth - 32.dp - 20.dp) / 3f).coerceAtLeast(80.dp)
+                bucketThumbnailPx(with(density) { cellDp.roundToPx() })
+            }
+            // Pre-rasterize all gallery thumbnails off the main thread for locked 120fps scrolling
+            LaunchedEffect(badges, coinTypeface, gridCellPx) {
+                MilestoneThumbnailCache.prewarm(badges, coinTypeface, gridCellPx)
+            }
+
+            Column(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.04f)),
-                        ),
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp),
+            ) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.04f)),
+                            ),
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
                     )
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                    .clickable(onClick = onDismiss),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+                }
 
-            Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(18.dp))
 
-            Column(Modifier.padding(horizontal = 4.dp)) {
-                Text(
-                    text = "Milestones",
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 34.sp,
-                    letterSpacing = (-0.6).sp,
-                    color = Color.White,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = periodSubtitle,
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 18.sp,
-                    letterSpacing = (-0.2).sp,
-                    color = Color(0xFF8E8E93),
-                )
-            }
+                Column(Modifier.padding(horizontal = 4.dp)) {
+                    Text(
+                        text = "Milestones",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 34.sp,
+                        letterSpacing = (-0.6).sp,
+                        color = Color.White,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = periodSubtitle,
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp,
+                        letterSpacing = (-0.2).sp,
+                        color = Color(0xFF8E8E93),
+                    )
+                }
 
-            Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(22.dp))
 
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = 32.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(26.dp),
-            ) {
-                items(badges, key = { it.id }) { badge ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectBadge(badge) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        LiquidGlassMedallion(
-                            badge = badge,
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(26.dp),
+                ) {
+                    items(badges, key = { it.id }, contentType = { "milestone_grid_item" }) { badge ->
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(1f),
-                        )
-                        Spacer(Modifier.height(9.dp))
-                        Text(
-                            text = if (badge.unlocked) formatMilestoneDate(badge.reachedDate) else "In Progress",
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp,
-                            letterSpacing = (-0.1).sp,
-                            color = Color(0xFF8E8E93),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = badge.category.shortLabel,
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.5.sp,
-                            letterSpacing = (-0.2).sp,
-                            color = Color.White,
-                            maxLines = 1,
-                            textAlign = TextAlign.Center,
-                        )
+                                .clickable { onSelectBadge(badge) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            CachedStaticMedallion(
+                                badge = badge,
+                                typeface = coinTypeface,
+                                targetPx = gridCellPx,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f),
+                            )
+                            Spacer(Modifier.height(9.dp))
+                            Text(
+                                text = if (badge.unlocked) formatMilestoneDate(badge.reachedDate) else "In Progress",
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp,
+                                letterSpacing = (-0.1).sp,
+                                color = Color(0xFF8E8E93),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = badge.category.shortLabel,
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.5.sp,
+                                letterSpacing = (-0.2).sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }
@@ -906,7 +949,7 @@ internal fun MilestoneInspectDialog(
     val spin = remember(badge.id) { CoinSpinState() }
     var sharing by remember(badge.id) { mutableStateOf(false) }
 
-    // Smooth 60-120fps critically-damped spring loop for true 3D spin & return
+    // Smooth, weighty critically-damped spring loop for true 3D spin & return
     LaunchedEffect(badge.id) {
         var prevNs = withFrameNanos { it }
         while (true) {
@@ -921,8 +964,8 @@ internal fun MilestoneInspectDialog(
                 abs(spin.velPitch) > 0.05f
 
             if (active) {
-                val k = if (spin.dragging) 220f else 32f
-                val d = if (spin.dragging) 24f else 8.2f
+                val k = if (spin.dragging) 120f else 18f
+                val d = if (spin.dragging) 21f else 7.6f
                 spin.velYaw += ((spin.targetYaw - spin.yaw) * k - spin.velYaw * d) * dt
                 spin.velPitch += ((spin.targetPitch - spin.pitch) * k - spin.velPitch * d) * dt
                 spin.yaw += spin.velYaw * dt
@@ -999,7 +1042,7 @@ internal fun MilestoneInspectDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    // Wide touch target so users can freely spin 360 deg without stretching
+                    // Density-normalized touch sensitivity for weighted, Apple-like 3D rotation
                     Box(
                         modifier = Modifier
                             .size(304.dp)
@@ -1017,13 +1060,13 @@ internal fun MilestoneInspectDialog(
                                     },
                                     onDragEnd = {
                                         spin.dragging = false
-                                        val flickBoost = (spin.dragVelX * 0.16f).coerceIn(-240f, 240f)
+                                        val flickBoost = (spin.dragVelX * 0.09f).coerceIn(-140f, 140f)
                                         val projectedYaw = spin.yaw + flickBoost
                                         val nearestTurn = round((projectedYaw - COIN_REST_YAW) / 360f) * 360f
                                         spin.targetYaw = nearestTurn + COIN_REST_YAW
                                         spin.targetPitch = COIN_REST_PITCH
-                                        spin.velYaw = (spin.dragVelX * 0.45f).coerceIn(-420f, 420f)
-                                        spin.velPitch = (spin.dragVelY * 0.30f).coerceIn(-220f, 220f)
+                                        spin.velYaw = (spin.dragVelX * 0.22f).coerceIn(-200f, 200f)
+                                        spin.velPitch = (spin.dragVelY * 0.18f).coerceIn(-120f, 120f)
                                     },
                                     onDragCancel = {
                                         spin.dragging = false
@@ -1036,12 +1079,15 @@ internal fun MilestoneInspectDialog(
                                         val now = System.nanoTime()
                                         val dt = ((now - spin.lastDragNs) / 1_000_000_000f).coerceAtLeast(0.004f)
                                         spin.lastDragNs = now
-                                        val dYaw = dragAmount.x * 0.42f
-                                        val dPitch = -dragAmount.y * 0.34f
+                                        // Divide by screen density so rotation speed is identical & controlled on HiDPI screens
+                                        val dragDpX = dragAmount.x / density
+                                        val dragDpY = dragAmount.y / density
+                                        val dYaw = dragDpX * 0.30f
+                                        val dPitch = -dragDpY * 0.20f
                                         spin.targetYaw += dYaw
-                                        spin.targetPitch = (spin.targetPitch + dPitch).coerceIn(-56f, 56f)
-                                        spin.dragVelX = spin.dragVelX * 0.55f + (dYaw / dt) * 0.45f
-                                        spin.dragVelY = spin.dragVelY * 0.55f + (dPitch / dt) * 0.45f
+                                        spin.targetPitch = (spin.targetPitch + dPitch).coerceIn(-42f, 42f)
+                                        spin.dragVelX = spin.dragVelX * 0.65f + (dYaw / dt) * 0.35f
+                                        spin.dragVelY = spin.dragVelY * 0.65f + (dPitch / dt) * 0.35f
                                     },
                                 )
                             },
@@ -1049,8 +1095,8 @@ internal fun MilestoneInspectDialog(
                     ) {
                         LiquidGlassMedallion(
                             badge = badge,
-                            yawDeg = spin.yaw,
-                            pitchDeg = spin.pitch,
+                            yawProvider = { spin.yaw },
+                            pitchProvider = { spin.pitch },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -1298,12 +1344,362 @@ private fun MilestoneShareCard(
     }
 }
 
-// ── True 3D Analytical Crystal Coin Renderer (Zero Stretching, Full 360°) ──
+// ── Pre-allocated Shaders & Offscreen Thumbnail Cache (Locked 120 FPS) ──────
 
 private fun withAlpha(argb: Int, alpha: Float): Int {
     val a = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
     return (a shl 24) or (argb and 0x00FFFFFF)
 }
+
+private fun bucketThumbnailPx(rawPx: Int): Int {
+    val clamped = rawPx.coerceIn(144, 432)
+    return ((clamped + 15) / 16) * 16
+}
+
+@Composable
+private fun rememberCoinTypeface(): Typeface {
+    val fontResolver = LocalFontFamilyResolver.current
+    val resolvedState = remember(fontResolver) {
+        runCatching { fontResolver.resolve(SFProDisplay, FontWeight.SemiBold) }.getOrNull()
+    }
+    return (resolvedState?.value as? Typeface) ?: Typeface.SANS_SERIF
+}
+
+/**
+ * Immutable shader bundle per [LiquidGlassPalette]. Allocated once per palette instead of
+ * allocating ~24 gradients and arrays per medallion per frame.
+ */
+private class CoinShaders(p: LiquidGlassPalette) {
+    val halo = RadialGradient(
+        0f, 0f, 430f,
+        intArrayOf(withAlpha(p.haloColor, 0.16f), withAlpha(p.haloColor, 0.05f), 0x00000000),
+        floatArrayOf(0f, 0.65f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val wallBase = LinearGradient(
+        -382f, -370f, 378f, 370f,
+        p.wallBase,
+        floatArrayOf(0.00f, 0.22f, 0.48f, 0.72f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val wallTopLeft = RadialGradient(
+        -182f, -330f, 245f,
+        intArrayOf(withAlpha(p.wallTopLeftHi, 0.96f), withAlpha(p.wallTopLeftMid, 0.80f), 0x00000000),
+        floatArrayOf(0f, 0.46f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val wallMidShadow = RadialGradient(
+        -354f, -20f, 150f,
+        intArrayOf(withAlpha(p.wallMidShadow, 0.84f), withAlpha(p.wallMidShadow, 0.42f), 0x00000000),
+        floatArrayOf(0f, 0.46f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val wallBotLeft = RadialGradient(
+        -307f, 215f, 190f,
+        intArrayOf(withAlpha(p.wallBotLeftCore, 0.96f), withAlpha(p.wallBotLeftMid, 0.82f), 0x00000000),
+        floatArrayOf(0f, 0.46f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val wallBotAccent = RadialGradient(
+        -52f, 370f, 200f,
+        intArrayOf(withAlpha(p.wallBotAccent, 0.84f), withAlpha(p.wallBotAccent, 0.40f), 0x00000000),
+        floatArrayOf(0f, 0.46f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val wallBotRight = RadialGradient(
+        283f, 225f, 215f,
+        intArrayOf(withAlpha(p.wallBotRightCore, 0.95f), withAlpha(p.wallBotRightMid, 0.82f), 0x00000000),
+        floatArrayOf(0f, 0.46f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val wallMidRight = RadialGradient(
+        353f, -55f, 175f,
+        intArrayOf(withAlpha(p.wallMidRightCore, 0.92f), withAlpha(p.wallMidRightMid, 0.68f), 0x00000000),
+        floatArrayOf(0f, 0.46f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val wallTopRight = RadialGradient(
+        223f, -285f, 185f,
+        intArrayOf(withAlpha(p.wallTopRightCore, 0.92f), withAlpha(p.wallTopRightMid, 0.64f), 0x00000000),
+        floatArrayOf(0f, 0.46f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val wallOuterRim = LinearGradient(
+        -362f, 320f, 358f, -320f,
+        intArrayOf(
+            withAlpha(p.wallBotLeftCore, 0.86f),
+            withAlpha(p.wallMidRightMid, 0.60f),
+            withAlpha(p.wallTopLeftHi, 0.74f),
+            withAlpha(p.wallTopRightCore, 0.86f),
+        ),
+        floatArrayOf(0f, 0.30f, 0.62f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val bezelBase = LinearGradient(
+        -320f, 320f, 320f, -320f,
+        p.bezelBase,
+        floatArrayOf(0.00f, 0.22f, 0.48f, 0.74f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val bezelRightCrescent = LinearGradient(
+        350f, 55f, 145f, 330f,
+        p.bezelRightCrescent,
+        floatArrayOf(0.00f, 0.18f, 0.52f, 0.82f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val bezelRightMid = LinearGradient(
+        325f, -165f, 355f, 70f,
+        p.bezelRightMid,
+        floatArrayOf(0.00f, 0.30f, 0.65f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val bezelPocket = RadialGradient(
+        298f, -180f, 44f,
+        intArrayOf(withAlpha(p.bezelPocketDark, 0.92f), 0x00000000),
+        floatArrayOf(0.35f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val bezelTopRightSpec = LinearGradient(
+        110f, -345f, 335f, -165f,
+        intArrayOf(
+            withAlpha(p.wallTopRightMid, 0f),
+            withAlpha(p.wallTopRightCore, 0.96f),
+            0xFAFFFFFF.toInt(),
+            withAlpha(p.wallTopRightMid, 0f),
+        ),
+        floatArrayOf(0f, 0.38f, 0.65f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val faceTopSheen = RadialGradient(
+        -115f, -235f, 365f,
+        intArrayOf(withAlpha(p.faceTopSheen, 0.96f), withAlpha(p.faceTopSheenMid, 0.72f), 0x0004020B),
+        floatArrayOf(0f, 0.48f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val faceBotSheen = RadialGradient(
+        -125f, 230f, 320f,
+        intArrayOf(withAlpha(p.faceBotSheen, 0.95f), withAlpha(p.faceBotSheen, 0.55f), 0x0005020C),
+        floatArrayOf(0f, 0.55f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val faceRightBleed = RadialGradient(
+        290f, 155f, 205f,
+        intArrayOf(withAlpha(p.faceRightBleed, 0.52f), withAlpha(p.faceRightBleedMid, 0.42f), 0x0004020B),
+        floatArrayOf(0f, 0.40f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val faceVignette = RadialGradient(
+        0f, 0f, 334f,
+        intArrayOf(0x00020312, 0x00020312, 0x99020312.toInt()),
+        floatArrayOf(0f, 0.84f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val starAmbient = RadialGradient(
+        0f, 0f, 250f,
+        intArrayOf(withAlpha(p.starAmbient, 0.34f), withAlpha(p.starAmbient, 0.14f), 0x00180438),
+        floatArrayOf(0f, 0.52f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val motifStroke = LinearGradient(
+        -240f, -260f, 240f, 260f,
+        p.motifStroke,
+        floatArrayOf(0.00f, 0.32f, 0.64f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val motifHi = LinearGradient(
+        -220f, -210f, 210f, 210f,
+        p.motifHi,
+        floatArrayOf(0.00f, 0.45f, 0.78f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val numFill = LinearGradient(
+        -150f, -45f, 150f, 45f,
+        p.numFill,
+        floatArrayOf(0.00f, 0.36f, 0.64f, 0.86f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val numRim = LinearGradient(
+        -135f, -70f, 135f, 65f,
+        p.numRim,
+        floatArrayOf(0f, 0.55f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val innerRing = LinearGradient(
+        -290f, 290f, 290f, -290f,
+        p.innerRing,
+        floatArrayOf(0.00f, 0.22f, 0.48f, 0.72f, 0.88f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val botLeftSpec = LinearGradient(
+        175f, 335f, -350f, 80f,
+        intArrayOf(
+            withAlpha(p.bezelBotLeftGlow, 0f),
+            0xFAFFF4FF.toInt(),
+            0xFAFFEAFF.toInt(),
+            withAlpha(p.bezelBotLeftGlow, 0.80f),
+            0x007442EA,
+        ),
+        floatArrayOf(0f, 0.18f, 0.58f, 0.84f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val flareLine = LinearGradient(
+        -135f, 0f, 135f, 0f,
+        intArrayOf(
+            0x00000000,
+            withAlpha(p.flareMid, 0.48f),
+            withAlpha(p.flareCore, 0.94f),
+            withAlpha(p.flareMid, 0.42f),
+            0x00000000,
+        ),
+        floatArrayOf(0f, 0.28f, 0.50f, 0.74f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    val flareCore = RadialGradient(
+        -3f, 0f, 22f,
+        intArrayOf(withAlpha(p.flareCore, 0.52f), 0x00000000),
+        floatArrayOf(0f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+}
+
+private class CoinDrawScratch {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    val wallPath = Path()
+    val outerArcPath = Path()
+    val ringClipPath = Path().apply {
+        fillType = Path.FillType.EVEN_ODD
+        addCircle(0f, 0f, 374.5f, Path.Direction.CW)
+        addCircle(0f, 0f, 332f, Path.Direction.CW)
+    }
+    val faceClipPath = Path().apply {
+        addCircle(0f, 0f, 334f, Path.Direction.CW)
+    }
+    val capMatrix = Matrix()
+    val matrixVals = FloatArray(9)
+}
+
+private object MilestoneThumbnailCache {
+    private val cache = LruCache<String, ImageBitmap>(48)
+
+    fun key(badge: MilestoneBadge, px: Int): String = "${badge.id}:${badge.unlocked}:$px"
+
+    fun get(badge: MilestoneBadge, px: Int): ImageBitmap? = synchronized(cache) {
+        cache.get(key(badge, px))
+    }
+
+    fun getOrRender(
+        badge: MilestoneBadge,
+        typeface: Typeface,
+        px: Int,
+        scratch: CoinDrawScratch = CoinDrawScratch(),
+    ): ImageBitmap {
+        val k = key(badge, px)
+        synchronized(cache) { cache.get(k) }?.let { return it }
+
+        val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val shaders = CoinShaders(badge.activePalette)
+        val backDateText = if (badge.unlocked) {
+            formatMilestoneDate(badge.reachedDate).uppercase(Locale.getDefault())
+        } else {
+            "IN PROGRESS"
+        }
+        drawCrystalCoin(
+            native = canvas,
+            width = px.toFloat(),
+            height = px.toFloat(),
+            badge = badge,
+            backDateText = backDateText,
+            coinTypeface = typeface,
+            shaders = shaders,
+            scratch = scratch,
+            yawDeg = COIN_REST_YAW,
+            pitchDeg = COIN_REST_PITCH,
+        )
+        val img = bmp.asImageBitmap()
+        synchronized(cache) { cache.put(k, img) }
+        return img
+    }
+
+    suspend fun prewarm(
+        badges: List<MilestoneBadge>,
+        typeface: Typeface,
+        px: Int,
+    ) = withContext(Dispatchers.Default) {
+        val scratch = CoinDrawScratch()
+        val shadersByPalette = HashMap<LiquidGlassPalette, CoinShaders>()
+        for (badge in badges) {
+            val k = key(badge, px)
+            val exists = synchronized(cache) { cache.get(k) != null }
+            if (exists) continue
+            val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            val shaders = shadersByPalette.getOrPut(badge.activePalette) { CoinShaders(badge.activePalette) }
+            val backDateText = if (badge.unlocked) {
+                formatMilestoneDate(badge.reachedDate).uppercase(Locale.getDefault())
+            } else {
+                "IN PROGRESS"
+            }
+            drawCrystalCoin(
+                native = canvas,
+                width = px.toFloat(),
+                height = px.toFloat(),
+                badge = badge,
+                backDateText = backDateText,
+                coinTypeface = typeface,
+                shaders = shaders,
+                scratch = scratch,
+                yawDeg = COIN_REST_YAW,
+                pitchDeg = COIN_REST_PITCH,
+            )
+            val img = bmp.asImageBitmap()
+            synchronized(cache) { cache.put(k, img) }
+        }
+    }
+}
+
+@Composable
+private fun CachedStaticMedallion(
+    badge: MilestoneBadge,
+    typeface: Typeface,
+    targetPx: Int,
+    modifier: Modifier = Modifier,
+) {
+    val cacheKey = remember(badge.id, badge.unlocked, targetPx) {
+        MilestoneThumbnailCache.key(badge, targetPx)
+    }
+    var bitmap by remember(cacheKey) {
+        mutableStateOf(MilestoneThumbnailCache.get(badge, targetPx))
+    }
+    LaunchedEffect(cacheKey, typeface) {
+        if (bitmap == null) {
+            bitmap = withContext(Dispatchers.Default) {
+                MilestoneThumbnailCache.getOrRender(badge, typeface, targetPx)
+            }
+        }
+    }
+    val ready = bitmap
+    if (ready != null) {
+        Image(
+            bitmap = ready,
+            contentDescription = badge.fullTitle,
+            contentScale = ContentScale.Fit,
+            modifier = modifier,
+        )
+    } else {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize(0.84f)
+                    .clip(CircleShape)
+                    .background(Color(0xFF0B0B10)),
+            )
+        }
+    }
+}
+
+// ── True 3D Analytical Crystal Coin Renderer (Zero Stretching, Full 360°) ──
 
 @Composable
 internal fun LiquidGlassMedallion(
@@ -1312,725 +1708,560 @@ internal fun LiquidGlassMedallion(
     yawDeg: Float = COIN_REST_YAW,
     pitchDeg: Float = COIN_REST_PITCH,
 ) {
+    LiquidGlassMedallion(
+        badge = badge,
+        yawProvider = { yawDeg },
+        pitchProvider = { pitchDeg },
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun LiquidGlassMedallion(
+    badge: MilestoneBadge,
+    yawProvider: () -> Float,
+    pitchProvider: () -> Float,
+    modifier: Modifier = Modifier,
+) {
     val palette = badge.activePalette
-    val label = badge.valueText
-    val backDateText = remember(badge.reachedDate) {
+    val backDateText = remember(badge.reachedDate, badge.unlocked) {
         if (badge.unlocked) formatMilestoneDate(badge.reachedDate).uppercase(Locale.getDefault())
         else "IN PROGRESS"
     }
-
-    val fontResolver = LocalFontFamilyResolver.current
-    val resolvedTypefaceState = remember(fontResolver) {
-        runCatching { fontResolver.resolve(SFProDisplay, FontWeight.SemiBold) }.getOrNull()
-    }
-    val coinTypeface = (resolvedTypefaceState?.value as? Typeface) ?: Typeface.SANS_SERIF
-
-    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-    val textPaint = remember {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = Paint.Align.CENTER
-        }
-    }
-    val wallPath = remember { Path() }
-    val outerArcPath = remember { Path() }
-    val ringClipPath = remember {
-        Path().apply {
-            fillType = Path.FillType.EVEN_ODD
-            addCircle(0f, 0f, 374.5f, Path.Direction.CW)
-            addCircle(0f, 0f, 332f, Path.Direction.CW)
-        }
-    }
-    val faceClipPath = remember {
-        Path().apply { addCircle(0f, 0f, 334f, Path.Direction.CW) }
-    }
-    val capMatrix = remember { Matrix() }
-    val matrixVals = remember { FloatArray(9) }
+    val coinTypeface = rememberCoinTypeface()
+    val shaders = remember(palette) { CoinShaders(palette) }
+    val scratch = remember { CoinDrawScratch() }
 
     Canvas(modifier = modifier) {
-        val dim = size.minDimension
-        if (dim <= 1f) return@Canvas
+        drawCrystalCoin(
+            native = drawContext.canvas.nativeCanvas,
+            width = size.width,
+            height = size.height,
+            badge = badge,
+            backDateText = backDateText,
+            coinTypeface = coinTypeface,
+            shaders = shaders,
+            scratch = scratch,
+            yawDeg = yawProvider(),
+            pitchDeg = pitchProvider(),
+        )
+    }
+}
 
-        // Local coordinate space: R = 374, H = 82, total span ~ 840
-        val scale = dim / 860f
-        val native = drawContext.canvas.nativeCanvas
+private fun drawCrystalCoin(
+    native: android.graphics.Canvas,
+    width: Float,
+    height: Float,
+    badge: MilestoneBadge,
+    backDateText: String,
+    coinTypeface: Typeface,
+    shaders: CoinShaders,
+    scratch: CoinDrawScratch,
+    yawDeg: Float,
+    pitchDeg: Float,
+) {
+    val dim = if (width < height) width else height
+    if (dim <= 1f) return
+
+    val palette = badge.activePalette
+    val label = badge.valueText
+    val paint = scratch.paint
+    val textPaint = scratch.textPaint
+    val wallPath = scratch.wallPath
+    val outerArcPath = scratch.outerArcPath
+    val ringClipPath = scratch.ringClipPath
+    val faceClipPath = scratch.faceClipPath
+    val capMatrix = scratch.capMatrix
+    val matrixVals = scratch.matrixVals
+
+    val scale = dim / 860f
+
+    native.save()
+    native.translate(width * 0.5f, height * 0.5f)
+    native.scale(scale, scale)
+
+    // Exact 3x3 rotation matrix M = Rx(pitch) * Ry(yaw)
+    val yRad = yawDeg * (PI / 180.0)
+    val pRad = pitchDeg * (PI / 180.0)
+    val cy = cos(yRad).toFloat()
+    val sy = sin(yRad).toFloat()
+    val cp = cos(pRad).toFloat()
+    val sp = sin(pRad).toFloat()
+
+    val m00 = cy
+    val m01 = 0f
+    val m02 = sy
+    val m10 = sp * sy
+    val m11 = cp
+    val m12 = -sp * cy
+    val m20 = -cp * sy
+    val m21 = sp
+    val m22 = cp * cy
+
+    val rOuter = 374f
+    val halfH = 82f
+    val cfx = m02 * halfH
+    val cfy = m12 * halfH
+    val cbx = -cfx
+    val cby = -cfy
+    val frontVisible = m22 >= 0f
+
+    // 0. Subtle ambient OLED halo behind coin
+    paint.reset()
+    paint.isAntiAlias = true
+    paint.style = Paint.Style.FILL
+    paint.shader = shaders.halo
+    native.drawCircle(0f, 0f, 430f, paint)
+
+    // 1. ANALYTICAL 3D EXTRUDED CYLINDRICAL SIDE WALL
+    val mag = hypot(m20.toDouble(), m21.toDouble()).toFloat()
+    if (mag >= 0.004f) {
+        val phiMid = atan2(m21.toDouble(), m20.toDouble())
+        val phi1 = phiMid - PI * 0.5
+        val phi2 = phiMid + PI * 0.5
+        val nearX = if (frontVisible) cfx else cbx
+        val nearY = if (frontVisible) cfy else cby
+        val farX = if (frontVisible) cbx else cfx
+        val farY = if (frontVisible) cby else cfy
+
+        val segments = 32
+        wallPath.reset()
+        outerArcPath.reset()
+        var midOuterX = 0f
+        var midOuterY = 0f
+        var midInnerX = 0f
+        var midInnerY = 0f
+
+        for (i in 0..segments) {
+            val phi = phi1 + (phi2 - phi1) * (i.toDouble() / segments.toDouble())
+            val lx = (rOuter * cos(phi)).toFloat()
+            val ly = (rOuter * sin(phi)).toFloat()
+            val px = m00 * lx + m01 * ly
+            val py = m10 * lx + m11 * ly
+            val ox = farX + px
+            val oy = farY + py
+            if (i == 0) {
+                wallPath.moveTo(ox, oy)
+                outerArcPath.moveTo(ox, oy)
+            } else {
+                wallPath.lineTo(ox, oy)
+                outerArcPath.lineTo(ox, oy)
+            }
+            if (i == segments / 2) {
+                midOuterX = ox
+                midOuterY = oy
+                midInnerX = nearX + px
+                midInnerY = nearY + py
+            }
+        }
+        for (i in segments downTo 0) {
+            val phi = phi1 + (phi2 - phi1) * (i.toDouble() / segments.toDouble())
+            val lx = (rOuter * cos(phi)).toFloat()
+            val ly = (rOuter * sin(phi)).toFloat()
+            val px = m00 * lx + m01 * ly
+            val py = m10 * lx + m11 * ly
+            wallPath.lineTo(nearX + px, nearY + py)
+        }
+        wallPath.close()
 
         native.save()
-        native.translate(size.width * 0.5f, size.height * 0.5f)
-        native.scale(scale, scale)
+        native.clipPath(wallPath)
 
-        // Exact 3x3 rotation matrix M = Rx(pitch) * Ry(yaw)
-        val yRad = yawDeg * (PI / 180.0)
-        val pRad = pitchDeg * (PI / 180.0)
-        val cy = cos(yRad).toFloat()
-        val sy = sin(yRad).toFloat()
-        val cp = cos(pRad).toFloat()
-        val sp = sin(pRad).toFloat()
+        paint.shader = shaders.wallBase
+        native.drawRect(-460f, -460f, 460f, 460f, paint)
 
-        val m00 = cy
-        val m01 = 0f
-        val m02 = sy
-        val m10 = sp * sy
-        val m11 = cp
-        val m12 = -sp * cy
-        val m20 = -cp * sy
-        val m21 = sp
-        val m22 = cp * cy
+        paint.shader = shaders.wallTopLeft
+        native.drawCircle(-182f, -330f, 245f, paint)
+        paint.shader = shaders.wallMidShadow
+        native.drawCircle(-354f, -20f, 150f, paint)
+        paint.shader = shaders.wallBotLeft
+        native.drawCircle(-307f, 215f, 190f, paint)
+        paint.shader = shaders.wallBotAccent
+        native.drawCircle(-52f, 370f, 200f, paint)
+        paint.shader = shaders.wallBotRight
+        native.drawCircle(283f, 225f, 215f, paint)
+        paint.shader = shaders.wallMidRight
+        native.drawCircle(353f, -55f, 175f, paint)
+        paint.shader = shaders.wallTopRight
+        native.drawCircle(223f, -285f, 185f, paint)
 
-        val rOuter = 374f
-        val halfH = 82f
-        val cfx = m02 * halfH
-        val cfy = m12 * halfH
-        val cbx = -cfx
-        val cby = -cfy
-        val frontVisible = m22 >= 0f
-
-        // 0. Subtle ambient OLED halo behind coin
-        paint.reset()
-        paint.isAntiAlias = true
-        paint.style = Paint.Style.FILL
-        paint.shader = RadialGradient(
-            0f, 0f, 430f,
-            intArrayOf(withAlpha(palette.haloColor, 0.16f), withAlpha(palette.haloColor, 0.05f), 0x00000000),
-            floatArrayOf(0f, 0.65f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        native.drawCircle(0f, 0f, 430f, paint)
-
-        // 1. ANALYTICAL 3D EXTRUDED CYLINDRICAL SIDE WALL
-        val mag = hypot(m20.toDouble(), m21.toDouble()).toFloat()
-        if (mag >= 0.004f) {
-            val phiMid = atan2(m21.toDouble(), m20.toDouble())
-            val phi1 = phiMid - PI * 0.5
-            val phi2 = phiMid + PI * 0.5
-            val nearX = if (frontVisible) cfx else cbx
-            val nearY = if (frontVisible) cfy else cby
-            val farX = if (frontVisible) cbx else cfx
-            val farY = if (frontVisible) cby else cfy
-
-            val segments = 36
-            wallPath.reset()
-            outerArcPath.reset()
-            var midOuterX = 0f
-            var midOuterY = 0f
-            var midInnerX = 0f
-            var midInnerY = 0f
-
-            for (i in 0..segments) {
-                val phi = phi1 + (phi2 - phi1) * (i.toDouble() / segments.toDouble())
-                val lx = (rOuter * cos(phi)).toFloat()
-                val ly = (rOuter * sin(phi)).toFloat()
-                val px = m00 * lx + m01 * ly
-                val py = m10 * lx + m11 * ly
-                val ox = farX + px
-                val oy = farY + py
-                if (i == 0) {
-                    wallPath.moveTo(ox, oy)
-                    outerArcPath.moveTo(ox, oy)
-                } else {
-                    wallPath.lineTo(ox, oy)
-                    outerArcPath.lineTo(ox, oy)
-                }
-                if (i == segments / 2) {
-                    midOuterX = ox
-                    midOuterY = oy
-                    midInnerX = nearX + px
-                    midInnerY = nearY + py
-                }
-            }
-            for (i in segments downTo 0) {
-                val phi = phi1 + (phi2 - phi1) * (i.toDouble() / segments.toDouble())
-                val lx = (rOuter * cos(phi)).toFloat()
-                val ly = (rOuter * sin(phi)).toFloat()
-                val px = m00 * lx + m01 * ly
-                val py = m10 * lx + m11 * ly
-                wallPath.lineTo(nearX + px, nearY + py)
-            }
-            wallPath.close()
-
-            native.save()
-            native.clipPath(wallPath)
-
-            // Base world-space studio gradient across full 360° perimeter
+        if (hypot((midInnerX - midOuterX).toDouble(), (midInnerY - midOuterY).toDouble()) > 1.0) {
             paint.shader = LinearGradient(
-                -382f, -370f, 378f, 370f,
-                palette.wallBase,
-                floatArrayOf(0.00f, 0.22f, 0.48f, 0.72f, 1.00f),
+                midOuterX, midOuterY, midInnerX, midInnerY,
+                WALL_DEPTH_COLORS,
+                WALL_DEPTH_STOPS,
                 Shader.TileMode.CLAMP,
             )
             native.drawRect(-460f, -460f, 460f, 460f, paint)
-
-            // World-space studio light pockets (illuminates every wall angle consistently)
-            fun drawWallPocket(px: Float, py: Float, radius: Float, c0: Int, a0: Float, c1: Int, a1: Float) {
-                paint.shader = RadialGradient(
-                    px, py, radius,
-                    intArrayOf(withAlpha(c0, a0), withAlpha(c1, a1), 0x00000000),
-                    floatArrayOf(0f, 0.46f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-                native.drawCircle(px, py, radius, paint)
-            }
-            // Top-left electric crown
-            drawWallPocket(-182f, -330f, 245f, palette.wallTopLeftHi, 0.96f, palette.wallTopLeftMid, 0.80f)
-            // Mid-left dark glass contrast recess (8:30-9:30)
-            drawWallPocket(-354f, -20f, 150f, palette.wallMidShadow, 0.84f, palette.wallMidShadow, 0.42f)
-            // Bottom-left luminous pearlescent caustic (7:00-8:00)
-            drawWallPocket(-307f, 215f, 190f, palette.wallBotLeftCore, 0.96f, palette.wallBotLeftMid, 0.82f)
-            // Bottom accent sweep
-            drawWallPocket(-52f, 370f, 200f, palette.wallBotAccent, 0.84f, palette.wallBotAccent, 0.40f)
-            // Bottom-right aqua/secondary glow
-            drawWallPocket(283f, 225f, 215f, palette.wallBotRightCore, 0.95f, palette.wallBotRightMid, 0.82f)
-            // Mid-right luminous pocket
-            drawWallPocket(353f, -55f, 175f, palette.wallMidRightCore, 0.92f, palette.wallMidRightMid, 0.68f)
-            // Top-right crisp white-tinted glint
-            drawWallPocket(223f, -285f, 185f, palette.wallTopRightCore, 0.92f, palette.wallTopRightMid, 0.64f)
-
-            // Dynamic cylindrical depth shading aligned along extrusion vector (far -> near)
-            if (hypot((midInnerX - midOuterX).toDouble(), (midInnerY - midOuterY).toDouble()) > 1.0) {
-                paint.shader = LinearGradient(
-                    midOuterX, midOuterY, midInnerX, midInnerY,
-                    intArrayOf(0x57FFFFFF, 0x100B0824, 0x6206041C, 0x38B48CFF, 0x5CFFFFFF),
-                    floatArrayOf(0.00f, 0.16f, 0.52f, 0.86f, 1.00f),
-                    Shader.TileMode.CLAMP,
-                )
-                native.drawRect(-460f, -460f, 460f, 460f, paint)
-            }
-            native.restore()
-
-            // Crisp specular rim along the far outer silhouette arc
-            paint.style = Paint.Style.STROKE
-            paint.strokeCap = Paint.Cap.ROUND
-            paint.strokeWidth = 5.5f
-            paint.shader = LinearGradient(
-                -362f, 320f, 358f, -320f,
-                intArrayOf(
-                    withAlpha(palette.wallBotLeftCore, 0.86f),
-                    withAlpha(palette.wallMidRightMid, 0.60f),
-                    withAlpha(palette.wallTopLeftHi, 0.74f),
-                    withAlpha(palette.wallTopRightCore, 0.86f),
-                ),
-                floatArrayOf(0f, 0.30f, 0.62f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawPath(outerArcPath, paint)
         }
-
-        // 2. PROJECT FRONT OR BACK CIRCULAR CAP VIA EXACT 3D AFFINE MATRIX
-        if (frontVisible) {
-            matrixVals[0] = m00; matrixVals[1] = m01; matrixVals[2] = cfx
-            matrixVals[3] = m10; matrixVals[4] = m11; matrixVals[5] = cfy
-            matrixVals[6] = 0f;  matrixVals[7] = 0f;  matrixVals[8] = 1f
-            capMatrix.setValues(matrixVals)
-
-            native.save()
-            native.concat(capMatrix)
-
-            val normYawDelta = ((((yawDeg - COIN_REST_YAW) + 180f) % 360f) + 360f) % 360f - 180f
-            val lightRot = normYawDelta * 0.48f - (pitchDeg - COIN_REST_PITCH) * 0.42f
-
-            // 2A. Base refractive bezel disc (overlaps wall by 0.5px to prevent hairline seams)
-            paint.style = Paint.Style.FILL
-            paint.shader = LinearGradient(
-                -320f, 320f, 320f, -320f,
-                palette.bezelBase,
-                floatArrayOf(0.00f, 0.22f, 0.48f, 0.74f, 1.00f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(0f, 0f, 374.5f, paint)
-
-            // 2B. Hollow curved crystal bezel ring (EVEN_ODD clip = zero saveLayer cost)
-            native.save()
-            native.clipPath(ringClipPath)
-
-            // Dark translucent glass channel around the bezel
-            paint.style = Paint.Style.STROKE
-            paint.shader = null
-            paint.color = withAlpha(palette.bezelChannelDark, 0.72f)
-            paint.strokeWidth = 46f
-            native.drawCircle(0f, 0f, 353f, paint)
-
-            // Live studio light reflections gliding around the curved crystal bezel
-            native.save()
-            native.rotate(lightRot)
-            paint.strokeCap = Paint.Cap.ROUND
-
-            // Left chamfer deep core (10:00 -> 8:00)
-            paint.color = withAlpha(palette.bezelLeftCore, 0.88f)
-            paint.strokeWidth = 36f
-            native.drawArc(-353f, -353f, 353f, 353f, 143f, 74f, false, paint)
-
-            // Top cobalt/primary rim arc (10:30 -> 1:00)
-            paint.color = withAlpha(palette.bezelTopArc, 0.86f)
-            paint.strokeWidth = 34f
-            native.drawArc(-353f, -353f, 353f, 353f, -123f, 61f, false, paint)
-
-            // RIGHT-BOTTOM THICK CRYSTAL REFRACTION CRESCENT (3:30 -> 5:30)
-            paint.shader = LinearGradient(
-                350f, 55f, 145f, 330f,
-                palette.bezelRightCrescent,
-                floatArrayOf(0.00f, 0.18f, 0.52f, 0.82f, 1.00f),
-                Shader.TileMode.CLAMP,
-            )
-            paint.strokeWidth = 46f
-            native.drawArc(-353f, -353f, 353f, 353f, 8f, 60f, false, paint)
-
-            // Hot caustic ribbon inside the crescent
-            paint.shader = null
-            paint.color = withAlpha(palette.bezelRightRibbon, 0.90f)
-            paint.strokeWidth = 10f
-            native.drawArc(-346f, -346f, 346f, 346f, 14f, 49f, false, paint)
-
-            // Thin dark refractive valley separating inner tube from outer crystal lip
-            paint.color = withAlpha(palette.bezelPocketDark, 0.64f)
-            paint.strokeWidth = 8f
-            native.drawArc(-362f, -362f, 362f, 362f, 5f, 61f, false, paint)
-
-            // RIGHT-MID TUBULAR REFLECTION (2:00 -> 3:30)
-            paint.shader = LinearGradient(
-                325f, -165f, 355f, 70f,
-                palette.bezelRightMid,
-                floatArrayOf(0.00f, 0.30f, 0.65f, 1.00f),
-                Shader.TileMode.CLAMP,
-            )
-            paint.strokeWidth = 36f
-            native.drawArc(-353f, -353f, 353f, 353f, -28f, 39f, false, paint)
-
-            paint.shader = null
-            paint.color = withAlpha(palette.bezelRightMidRibbon, 0.78f)
-            paint.strokeWidth = 8f
-            native.drawArc(-348f, -348f, 348f, 348f, -20f, 25f, false, paint)
-
-            // Dark refractive glass pocket at 1:30 for crystal contrast
-            paint.style = Paint.Style.FILL
-            paint.shader = RadialGradient(
-                298f, -180f, 44f,
-                intArrayOf(withAlpha(palette.bezelPocketDark, 0.92f), 0x00000000),
-                floatArrayOf(0.35f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(298f, -180f, 44f, paint)
-
-            // TOP-RIGHT WHITE-TINTED SPECULAR BAND (12:30 -> 1:45)
-            paint.style = Paint.Style.STROKE
-            paint.shader = LinearGradient(
-                110f, -345f, 335f, -165f,
-                intArrayOf(
-                    withAlpha(palette.wallTopRightMid, 0f),
-                    withAlpha(palette.wallTopRightCore, 0.96f),
-                    0xFAFFFFFF.toInt(),
-                    withAlpha(palette.wallTopRightMid, 0f),
-                ),
-                floatArrayOf(0f, 0.38f, 0.65f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            paint.strokeWidth = 26f
-            native.drawArc(-354f, -354f, 354f, 354f, -67f, 38f, false, paint)
-
-            // BOTTOM-LEFT PEARL GLOW INSIDE BEZEL
-            paint.shader = null
-            paint.color = withAlpha(palette.bezelBotLeftGlow, 0.62f)
-            paint.strokeWidth = 26f
-            native.drawArc(-353f, -353f, 353f, 353f, 71f, 94f, false, paint)
-
-            native.restore() // end bezel lightRot
-            native.restore() // end ringClipPath
-
-            // 2C. DEEP OBSIDIAN GLASS FACE
-            paint.style = Paint.Style.FILL
-            paint.shader = null
-            paint.color = 0xFF04020A.toInt()
-            native.drawCircle(0f, 0f, 334f, paint)
-
-            native.save()
-            native.clipPath(faceClipPath)
-
-            // Upper-left dark oceanic teal/tinted glass sheen
-            paint.shader = RadialGradient(
-                -115f, -235f, 365f,
-                intArrayOf(withAlpha(palette.faceTopSheen, 0.96f), withAlpha(palette.faceTopSheenMid, 0.72f), 0x0004020B),
-                floatArrayOf(0f, 0.48f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(0f, 0f, 334f, paint)
-
-            // Lower-left dark plum/tinted velvet glass sheen
-            paint.shader = RadialGradient(
-                -125f, 230f, 320f,
-                intArrayOf(withAlpha(palette.faceBotSheen, 0.95f), withAlpha(palette.faceBotSheen, 0.55f), 0x0005020C),
-                floatArrayOf(0f, 0.55f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(0f, 0f, 334f, paint)
-
-            // Internal right-lower aqua/palette rim refraction bleed
-            paint.shader = RadialGradient(
-                290f, 155f, 205f,
-                intArrayOf(withAlpha(palette.faceRightBleed, 0.52f), withAlpha(palette.faceRightBleedMid, 0.42f), 0x0004020B),
-                floatArrayOf(0f, 0.40f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(0f, 0f, 334f, paint)
-
-            // Recessed inner-edge shadow vignette
-            paint.shader = RadialGradient(
-                0f, 0f, 334f,
-                intArrayOf(0x00020312, 0x00020312, 0x99020312.toInt()),
-                floatArrayOf(0f, 0.84f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(0f, 0f, 334f, paint)
-
-            // Soft internal ambient scatter behind glowing motif & numerals
-            paint.shader = RadialGradient(
-                0f, 0f, 250f,
-                intArrayOf(withAlpha(palette.starAmbient, 0.34f), withAlpha(palette.starAmbient, 0.14f), 0x00180438),
-                floatArrayOf(0f, 0.52f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(0f, 0f, 334f, paint)
-
-            // 2D. EMBEDDED 3D NEON MOTIF & SCULPTED NUMERALS (recessed with true depth parallax)
-            val parX = -sy * 24f
-            val parY = sp * 24f
-            native.save()
-            native.translate(parX, parY)
-
-            val motifScale = 2.08f
-            val baseStroke = when (badge.motif) {
-                MilestoneMotif.STAR4 -> 7.4f
-                MilestoneMotif.DIAL_48, MilestoneMotif.DIAL_ALT_48, MilestoneMotif.DIAL_ALT_56,
-                MilestoneMotif.DIAL_DOUBLE, MilestoneMotif.DIAL_TRIPLE, MilestoneMotif.BURST16,
-                -> 5.2f
-                MilestoneMotif.WAVES4, MilestoneMotif.WAVES5, MilestoneMotif.RINGS3,
-                MilestoneMotif.RINGS4, MilestoneMotif.BURST10, MilestoneMotif.BURST12,
-                -> 6.2f
-                else -> 7.0f
-            }
-
-            paint.style = Paint.Style.STROKE
-            paint.strokeCap = Paint.Cap.ROUND
-            paint.strokeJoin = Paint.Join.ROUND
-            paint.shader = null
-
-            // Wide atmospheric bloom + tight vivid neon bloom (100% GPU-fast, zero BlurMaskFilter glitches)
-            val bloomMul = if (badge.unlocked) 1f else 0.45f
-            paint.color = withAlpha(palette.motifBloomWide, 0.11f * bloomMul)
-            paint.strokeWidth = baseStroke * 4.6f
-            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
-
-            paint.color = withAlpha(palette.motifBloomWide, 0.20f * bloomMul)
-            paint.strokeWidth = baseStroke * 3.0f
-            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
-
-            paint.color = withAlpha(palette.motifBloomTight, 0.36f * bloomMul)
-            paint.strokeWidth = baseStroke * 1.85f
-            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
-
-            // Subtle extruded dark depth edge
-            native.save()
-            native.translate(-3.5f, 3f)
-            paint.color = withAlpha(palette.motifDepthEdge, 0.84f)
-            paint.strokeWidth = baseStroke * 1.24f
-            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
-            native.restore()
-
-            // Main molded neon motif body
-            paint.shader = LinearGradient(
-                -240f, -260f, 240f, 260f,
-                palette.motifStroke,
-                floatArrayOf(0.00f, 0.32f, 0.64f, 1.00f),
-                Shader.TileMode.CLAMP,
-            )
-            paint.strokeWidth = baseStroke
-            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
-
-            // Razor-thin luminous top-edge specular filament
-            native.save()
-            native.translate(1.2f, -1.2f)
-            paint.shader = LinearGradient(
-                -220f, -210f, 210f, 210f,
-                palette.motifHi,
-                floatArrayOf(0.00f, 0.45f, 0.78f, 1.00f),
-                Shader.TileMode.CLAMP,
-            )
-            paint.strokeWidth = baseStroke * 0.34f
-            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
-            native.restore()
-
-            // Sculpted Numerals rotated in true 3D inside capMatrix
-            textPaint.typeface = coinTypeface
-            textPaint.letterSpacing = -0.02f
-            var fontSize = when {
-                label.length >= 7 -> 96f
-                label.length >= 6 -> 110f
-                label.length >= 5 -> 128f
-                label.length >= 4 -> 148f
-                else -> 168f
-            }
-            textPaint.textSize = fontSize
-            val measuredW = textPaint.measureText(label)
-            if (measuredW > 410f) {
-                fontSize *= (410f / measuredW)
-                textPaint.textSize = fontSize
-            }
-            val fm = textPaint.fontMetrics
-            val baselineY = -(fm.ascent + fm.descent) * 0.5f
-
-            // Multi-pass neon text bloom
-            textPaint.shader = null
-            textPaint.style = Paint.Style.STROKE
-            textPaint.strokeJoin = Paint.Join.ROUND
-            textPaint.color = withAlpha(palette.numGlowWide, 0.14f * bloomMul)
-            textPaint.strokeWidth = 26f
-            native.drawText(label, 0f, baselineY, textPaint)
-
-            textPaint.color = withAlpha(palette.numGlowTight, 0.28f * bloomMul)
-            textPaint.strokeWidth = 11f
-            native.drawText(label, 0f, baselineY, textPaint)
-
-            // Main sculpted diagonal-sheen fill
-            textPaint.style = Paint.Style.FILL
-            textPaint.shader = LinearGradient(
-                -150f, -45f, 150f, 45f,
-                palette.numFill,
-                floatArrayOf(0.00f, 0.36f, 0.64f, 0.86f, 1.00f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawText(label, 0f, baselineY, textPaint)
-
-            // Crisp luminous rim edge on numerals
-            textPaint.style = Paint.Style.STROKE
-            textPaint.strokeWidth = 1.8f
-            textPaint.shader = LinearGradient(
-                -135f, -70f, 135f, 65f,
-                palette.numRim,
-                floatArrayOf(0f, 0.55f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawText(label, 0f, baselineY, textPaint)
-
-            native.restore() // end innerArtwork parallax
-            native.restore() // end faceClipPath
-
-            // 2E. CRISP DOUBLE GLASS BEVEL SPECULAR RINGS
-            paint.style = Paint.Style.STROKE
-            paint.strokeCap = Paint.Cap.ROUND
-            paint.shader = LinearGradient(
-                -290f, 290f, 290f, -290f,
-                palette.innerRing,
-                floatArrayOf(0.00f, 0.22f, 0.48f, 0.72f, 0.88f, 1.00f),
-                Shader.TileMode.CLAMP,
-            )
-            paint.alpha = 115
-            paint.strokeWidth = 6.2f
-            native.drawCircle(0f, 0f, 334f, paint)
-            paint.alpha = 230
-            paint.strokeWidth = 2.6f
-            native.drawCircle(0f, 0f, 334f, paint)
-            paint.alpha = 255
-
-            // Razor-sharp OUTER chamfer specular arcs (glide with bezel light)
-            native.save()
-            native.rotate(lightRot)
-
-            // Bottom-left -> bottom -> bottom-right pearl-white chamfer glint
-            paint.shader = null
-            paint.color = withAlpha(palette.bezelBotLeftGlow, 0.42f)
-            paint.strokeWidth = 11f
-            native.drawArc(-371f, -371f, 371f, 371f, 63f, 101f, false, paint)
-
-            paint.shader = LinearGradient(
-                175f, 335f, -350f, 80f,
-                intArrayOf(
-                    withAlpha(palette.bezelBotLeftGlow, 0f),
-                    0xFAFFF4FF.toInt(),
-                    0xFAFFEAFF.toInt(),
-                    withAlpha(palette.bezelBotLeftGlow, 0.80f),
-                    0x007442EA,
-                ),
-                floatArrayOf(0f, 0.18f, 0.58f, 0.84f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            paint.strokeWidth = 4.8f
-            native.drawArc(-371f, -371f, 371f, 371f, 64f, 97f, false, paint)
-
-            paint.shader = null
-            paint.color = 0xF5FFFFFF.toInt()
-            paint.strokeWidth = 2.6f
-            native.drawArc(-371f, -371f, 371f, 371f, 67f, 66f, false, paint)
-
-            // Top-right white lip, right mid lip, bottom-right aqua lip, left-mid chamfer
-            paint.color = 0xEBFFFFFF.toInt()
-            paint.strokeWidth = 4.5f
-            native.drawArc(-371f, -371f, 371f, 371f, -66f, 33f, false, paint)
-
-            paint.color = withAlpha(palette.wallMidRightCore, 0.88f)
-            paint.strokeWidth = 5.0f
-            native.drawArc(-371f, -371f, 371f, 371f, -16f, 24f, false, paint)
-
-            paint.color = withAlpha(palette.bezelRightRibbon, 0.84f)
-            paint.strokeWidth = 4.5f
-            native.drawArc(-371f, -371f, 371f, 371f, 23f, 39f, false, paint)
-
-            paint.color = withAlpha(palette.innerRing[1], 0.72f)
-            paint.strokeWidth = 4.0f
-            native.drawArc(-371f, -371f, 371f, 371f, 162f, 29f, false, paint)
-
-            native.restore() // end outer specular lightRot
-            native.restore() // end capMatrix
-
-            // 3. UNCLIPPED UPPER-LEFT ANAMORPHIC LENS FLARE (tracks upper-left bezel in 3D!)
-            val flareAlpha = (((m22 - 0.35f) / 0.50f).coerceIn(0f, 1f)) * (if (badge.unlocked) 0.92f else 0.45f)
-            if (flareAlpha > 0.01f) {
-                val fx = cfx + m00 * (-268f) + m01 * (-206f)
-                val fy = cfy + m10 * (-268f) + m11 * (-206f)
-                native.save()
-                native.translate(fx, fy)
-                paint.style = Paint.Style.FILL
-                paint.shader = LinearGradient(
-                    -135f, 0f, 135f, 0f,
-                    intArrayOf(
-                        0x00000000,
-                        withAlpha(palette.flareMid, 0.48f * flareAlpha),
-                        withAlpha(palette.flareCore, 0.94f * flareAlpha),
-                        withAlpha(palette.flareMid, 0.42f * flareAlpha),
-                        0x00000000,
-                    ),
-                    floatArrayOf(0f, 0.28f, 0.50f, 0.74f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-                // Soft outer horizontal streak
-                native.drawOval(-135f, -11f, 135f, 11f, paint)
-                // Razor-sharp inner anamorphic core streak
-                native.drawOval(-110f, -3.2f, 110f, 3.2f, paint)
-                // Bright optical pinpoint core
-                paint.shader = RadialGradient(
-                    -3f, 0f, 22f,
-                    intArrayOf(withAlpha(palette.flareCore, 0.52f * flareAlpha), 0x00000000),
-                    floatArrayOf(0f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-                native.drawCircle(-3f, 0f, 22f, paint)
-                native.restore()
-            }
-        } else {
-            // BACK FACE CAP (revealed cleanly when spun past 90°; mirrored X so text reads right-side-up)
-            matrixVals[0] = -m00; matrixVals[1] = m01; matrixVals[2] = cbx
-            matrixVals[3] = -m10; matrixVals[4] = m11; matrixVals[5] = cby
-            matrixVals[6] = 0f;   matrixVals[7] = 0f;  matrixVals[8] = 1f
-            capMatrix.setValues(matrixVals)
-
-            native.save()
-            native.concat(capMatrix)
-
-            paint.style = Paint.Style.FILL
-            paint.shader = LinearGradient(
-                -320f, 320f, 320f, -320f,
-                palette.bezelBase,
-                floatArrayOf(0.00f, 0.22f, 0.48f, 0.74f, 1.00f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(0f, 0f, 374.5f, paint)
-
-            native.save()
-            native.clipPath(ringClipPath)
-            paint.style = Paint.Style.STROKE
-            paint.strokeCap = Paint.Cap.ROUND
-            paint.shader = null
-            paint.color = withAlpha(palette.bezelChannelDark, 0.74f)
-            paint.strokeWidth = 46f
-            native.drawCircle(0f, 0f, 353f, paint)
-
-            paint.color = withAlpha(palette.bezelTopArc, 0.78f)
-            paint.strokeWidth = 32f
-            native.drawArc(-353f, -353f, 353f, 353f, -142f, 84f, false, paint)
-
-            paint.shader = LinearGradient(
-                350f, 55f, 145f, 330f,
-                palette.bezelRightCrescent,
-                floatArrayOf(0.00f, 0.18f, 0.52f, 0.82f, 1.00f),
-                Shader.TileMode.CLAMP,
-            )
-            paint.strokeWidth = 42f
-            native.drawArc(-353f, -353f, 353f, 353f, 14f, 52f, false, paint)
-
-            paint.shader = null
-            paint.color = withAlpha(palette.bezelBotLeftGlow, 0.72f)
-            paint.strokeWidth = 28f
-            native.drawArc(-353f, -353f, 353f, 353f, 110f, 56f, false, paint)
-            native.restore()
-
-            // Dark frosted obsidian back cavity
-            paint.style = Paint.Style.FILL
-            paint.shader = null
-            paint.color = 0xFF04020A.toInt()
-            native.drawCircle(0f, 0f, 334f, paint)
-
-            native.save()
-            native.clipPath(faceClipPath)
-            paint.shader = RadialGradient(
-                -115f, -235f, 365f,
-                intArrayOf(withAlpha(palette.faceTopSheen, 0.86f), withAlpha(palette.faceTopSheenMid, 0.62f), 0x0004020B),
-                floatArrayOf(0f, 0.48f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(0f, 0f, 334f, paint)
-
-            paint.shader = RadialGradient(
-                -125f, 230f, 320f,
-                intArrayOf(withAlpha(palette.faceBotSheen, 0.88f), 0x0005020C),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(0f, 0f, 334f, paint)
-
-            // Subtle etched back emblem ("ZEN" + reached date) with parallax
-            native.save()
-            native.translate(sy * 20f, sp * 20f)
-            paint.style = Paint.Style.STROKE
-            paint.shader = null
-            paint.color = withAlpha(palette.backInk, 0.30f)
-            paint.strokeWidth = 4.2f
-            drawMilestoneMotif(native, badge.motif, 0f, 0f, 1.32f, paint)
-
-            textPaint.shader = null
-            textPaint.style = Paint.Style.FILL
-            textPaint.typeface = coinTypeface
-            textPaint.letterSpacing = 0.28f
-            textPaint.textSize = 44f
-            textPaint.color = withAlpha(palette.backInk, 0.56f)
-            val fmZen = textPaint.fontMetrics
-            native.drawText("ZEN", 0f, -(fmZen.ascent + fmZen.descent) * 0.5f, textPaint)
-
-            textPaint.letterSpacing = 0.14f
-            textPaint.textSize = 24f
-            textPaint.color = withAlpha(palette.backInk, 0.42f)
-            native.drawText(backDateText, 0f, 218f, textPaint)
-            native.restore()
-
-            native.restore() // end faceClipPath
-
-            // Back double crystal lip rings
-            paint.style = Paint.Style.STROKE
-            paint.shader = LinearGradient(
-                -290f, 290f, 290f, -290f,
-                palette.innerRing,
-                floatArrayOf(0.00f, 0.22f, 0.48f, 0.72f, 0.88f, 1.00f),
-                Shader.TileMode.CLAMP,
-            )
-            paint.alpha = 215
-            paint.strokeWidth = 2.6f
-            native.drawCircle(0f, 0f, 334f, paint)
-            paint.alpha = 165
-            paint.strokeWidth = 3.5f
-            native.drawCircle(0f, 0f, 372f, paint)
-            paint.alpha = 255
-
-            native.restore() // end capMatrix
-        }
-
-        native.restore() // end root center+scale
+        native.restore()
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeWidth = 5.5f
+        paint.shader = shaders.wallOuterRim
+        native.drawPath(outerArcPath, paint)
     }
+
+    // 2. PROJECT FRONT OR BACK CIRCULAR CAP VIA EXACT 3D AFFINE MATRIX
+    if (frontVisible) {
+        matrixVals[0] = m00; matrixVals[1] = m01; matrixVals[2] = cfx
+        matrixVals[3] = m10; matrixVals[4] = m11; matrixVals[5] = cfy
+        matrixVals[6] = 0f;  matrixVals[7] = 0f;  matrixVals[8] = 1f
+        capMatrix.setValues(matrixVals)
+
+        native.save()
+        native.concat(capMatrix)
+
+        val normYawDelta = ((((yawDeg - COIN_REST_YAW) + 180f) % 360f) + 360f) % 360f - 180f
+        val lightRot = normYawDelta * 0.48f - (pitchDeg - COIN_REST_PITCH) * 0.42f
+
+        // 2A. Base refractive bezel disc
+        paint.style = Paint.Style.FILL
+        paint.shader = shaders.bezelBase
+        native.drawCircle(0f, 0f, 374.5f, paint)
+
+        // 2B. Hollow curved crystal bezel ring
+        native.save()
+        native.clipPath(ringClipPath)
+
+        paint.style = Paint.Style.STROKE
+        paint.shader = null
+        paint.color = withAlpha(palette.bezelChannelDark, 0.72f)
+        paint.strokeWidth = 46f
+        native.drawCircle(0f, 0f, 353f, paint)
+
+        native.save()
+        native.rotate(lightRot)
+        paint.strokeCap = Paint.Cap.ROUND
+
+        paint.color = withAlpha(palette.bezelLeftCore, 0.88f)
+        paint.strokeWidth = 36f
+        native.drawArc(-353f, -353f, 353f, 353f, 143f, 74f, false, paint)
+
+        paint.color = withAlpha(palette.bezelTopArc, 0.86f)
+        paint.strokeWidth = 34f
+        native.drawArc(-353f, -353f, 353f, 353f, -123f, 61f, false, paint)
+
+        paint.shader = shaders.bezelRightCrescent
+        paint.strokeWidth = 46f
+        native.drawArc(-353f, -353f, 353f, 353f, 8f, 60f, false, paint)
+
+        paint.shader = null
+        paint.color = withAlpha(palette.bezelRightRibbon, 0.90f)
+        paint.strokeWidth = 10f
+        native.drawArc(-346f, -346f, 346f, 346f, 14f, 49f, false, paint)
+
+        paint.color = withAlpha(palette.bezelPocketDark, 0.64f)
+        paint.strokeWidth = 8f
+        native.drawArc(-362f, -362f, 362f, 362f, 5f, 61f, false, paint)
+
+        paint.shader = shaders.bezelRightMid
+        paint.strokeWidth = 36f
+        native.drawArc(-353f, -353f, 353f, 353f, -28f, 39f, false, paint)
+
+        paint.shader = null
+        paint.color = withAlpha(palette.bezelRightMidRibbon, 0.78f)
+        paint.strokeWidth = 8f
+        native.drawArc(-348f, -348f, 348f, 348f, -20f, 25f, false, paint)
+
+        paint.style = Paint.Style.FILL
+        paint.shader = shaders.bezelPocket
+        native.drawCircle(298f, -180f, 44f, paint)
+
+        paint.style = Paint.Style.STROKE
+        paint.shader = shaders.bezelTopRightSpec
+        paint.strokeWidth = 26f
+        native.drawArc(-354f, -354f, 354f, 354f, -67f, 38f, false, paint)
+
+        paint.shader = null
+        paint.color = withAlpha(palette.bezelBotLeftGlow, 0.62f)
+        paint.strokeWidth = 26f
+        native.drawArc(-353f, -353f, 353f, 353f, 71f, 94f, false, paint)
+
+        native.restore()
+        native.restore()
+
+        // 2C. DEEP OBSIDIAN GLASS FACE
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        paint.color = 0xFF04020A.toInt()
+        native.drawCircle(0f, 0f, 334f, paint)
+
+        native.save()
+        native.clipPath(faceClipPath)
+
+        paint.shader = shaders.faceTopSheen
+        native.drawCircle(0f, 0f, 334f, paint)
+
+        paint.shader = shaders.faceBotSheen
+        native.drawCircle(0f, 0f, 334f, paint)
+
+        paint.shader = shaders.faceRightBleed
+        native.drawCircle(0f, 0f, 334f, paint)
+
+        paint.shader = shaders.faceVignette
+        native.drawCircle(0f, 0f, 334f, paint)
+
+        paint.shader = shaders.starAmbient
+        native.drawCircle(0f, 0f, 334f, paint)
+
+        // 2D. EMBEDDED 3D NEON MOTIF & SCULPTED NUMERALS
+        val parX = -sy * 24f
+        val parY = sp * 24f
+        native.save()
+        native.translate(parX, parY)
+
+        val motifScale = 2.08f
+        val baseStroke = when (badge.motif) {
+            MilestoneMotif.STAR4 -> 7.4f
+            MilestoneMotif.DIAL_48, MilestoneMotif.DIAL_ALT_48, MilestoneMotif.DIAL_ALT_56,
+            MilestoneMotif.DIAL_DOUBLE, MilestoneMotif.DIAL_TRIPLE, MilestoneMotif.BURST16,
+            -> 5.2f
+            MilestoneMotif.WAVES4, MilestoneMotif.WAVES5, MilestoneMotif.RINGS3,
+            MilestoneMotif.RINGS4, MilestoneMotif.BURST10, MilestoneMotif.BURST12,
+            -> 6.2f
+            else -> 7.0f
+        }
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.shader = null
+
+        val bloomMul = if (badge.unlocked) 1f else 0.45f
+        paint.color = withAlpha(palette.motifBloomWide, 0.11f * bloomMul)
+        paint.strokeWidth = baseStroke * 4.6f
+        drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
+
+        paint.color = withAlpha(palette.motifBloomWide, 0.20f * bloomMul)
+        paint.strokeWidth = baseStroke * 3.0f
+        drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
+
+        paint.color = withAlpha(palette.motifBloomTight, 0.36f * bloomMul)
+        paint.strokeWidth = baseStroke * 1.85f
+        drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
+
+        native.save()
+        native.translate(-3.5f, 3f)
+        paint.color = withAlpha(palette.motifDepthEdge, 0.84f)
+        paint.strokeWidth = baseStroke * 1.24f
+        drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
+        native.restore()
+
+        paint.shader = shaders.motifStroke
+        paint.strokeWidth = baseStroke
+        drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
+
+        native.save()
+        native.translate(1.2f, -1.2f)
+        paint.shader = shaders.motifHi
+        paint.strokeWidth = baseStroke * 0.34f
+        drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
+        native.restore()
+
+        // Sculpted SF Pro Display Numerals
+        textPaint.typeface = coinTypeface
+        textPaint.letterSpacing = -0.02f
+        var fontSize = when {
+            label.length >= 7 -> 96f
+            label.length >= 6 -> 110f
+            label.length >= 5 -> 128f
+            label.length >= 4 -> 148f
+            else -> 168f
+        }
+        textPaint.textSize = fontSize
+        val measuredW = textPaint.measureText(label)
+        if (measuredW > 410f) {
+            fontSize *= (410f / measuredW)
+            textPaint.textSize = fontSize
+        }
+        val fm = textPaint.fontMetrics
+        val baselineY = -(fm.ascent + fm.descent) * 0.5f
+
+        textPaint.shader = null
+        textPaint.style = Paint.Style.STROKE
+        textPaint.strokeJoin = Paint.Join.ROUND
+        textPaint.color = withAlpha(palette.numGlowWide, 0.14f * bloomMul)
+        textPaint.strokeWidth = 26f
+        native.drawText(label, 0f, baselineY, textPaint)
+
+        textPaint.color = withAlpha(palette.numGlowTight, 0.28f * bloomMul)
+        textPaint.strokeWidth = 11f
+        native.drawText(label, 0f, baselineY, textPaint)
+
+        textPaint.style = Paint.Style.FILL
+        textPaint.shader = shaders.numFill
+        native.drawText(label, 0f, baselineY, textPaint)
+
+        textPaint.style = Paint.Style.STROKE
+        textPaint.strokeWidth = 1.8f
+        textPaint.shader = shaders.numRim
+        native.drawText(label, 0f, baselineY, textPaint)
+
+        native.restore()
+        native.restore()
+
+        // 2E. CRISP DOUBLE GLASS BEVEL SPECULAR RINGS
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.shader = shaders.innerRing
+        paint.alpha = 115
+        paint.strokeWidth = 6.2f
+        native.drawCircle(0f, 0f, 334f, paint)
+        paint.alpha = 230
+        paint.strokeWidth = 2.6f
+        native.drawCircle(0f, 0f, 334f, paint)
+        paint.alpha = 255
+
+        native.save()
+        native.rotate(lightRot)
+
+        paint.shader = null
+        paint.color = withAlpha(palette.bezelBotLeftGlow, 0.42f)
+        paint.strokeWidth = 11f
+        native.drawArc(-371f, -371f, 371f, 371f, 63f, 101f, false, paint)
+
+        paint.shader = shaders.botLeftSpec
+        paint.strokeWidth = 4.8f
+        native.drawArc(-371f, -371f, 371f, 371f, 64f, 97f, false, paint)
+
+        paint.shader = null
+        paint.color = 0xF5FFFFFF.toInt()
+        paint.strokeWidth = 2.6f
+        native.drawArc(-371f, -371f, 371f, 371f, 67f, 66f, false, paint)
+
+        paint.color = 0xEBFFFFFF.toInt()
+        paint.strokeWidth = 4.5f
+        native.drawArc(-371f, -371f, 371f, 371f, -66f, 33f, false, paint)
+
+        paint.color = withAlpha(palette.wallMidRightCore, 0.88f)
+        paint.strokeWidth = 5.0f
+        native.drawArc(-371f, -371f, 371f, 371f, -16f, 24f, false, paint)
+
+        paint.color = withAlpha(palette.bezelRightRibbon, 0.84f)
+        paint.strokeWidth = 4.5f
+        native.drawArc(-371f, -371f, 371f, 371f, 23f, 39f, false, paint)
+
+        paint.color = withAlpha(palette.innerRing[1], 0.72f)
+        paint.strokeWidth = 4.0f
+        native.drawArc(-371f, -371f, 371f, 371f, 162f, 29f, false, paint)
+
+        native.restore()
+        native.restore()
+
+        // 3. UNCLIPPED UPPER-LEFT ANAMORPHIC LENS FLARE (tracks upper-left bezel in 3D!)
+        val flareAlpha = (((m22 - 0.35f) / 0.50f).coerceIn(0f, 1f)) * (if (badge.unlocked) 0.92f else 0.45f)
+        if (flareAlpha > 0.01f) {
+            val fx = cfx + m00 * (-268f) + m01 * (-206f)
+            val fy = cfy + m10 * (-268f) + m11 * (-206f)
+            native.save()
+            native.translate(fx, fy)
+            paint.style = Paint.Style.FILL
+            paint.shader = shaders.flareLine
+            paint.alpha = (flareAlpha * 255f).roundToInt().coerceIn(0, 255)
+            native.drawOval(-135f, -11f, 135f, 11f, paint)
+            native.drawOval(-110f, -3.2f, 110f, 3.2f, paint)
+            paint.shader = shaders.flareCore
+            native.drawCircle(-3f, 0f, 22f, paint)
+            paint.alpha = 255
+            native.restore()
+        }
+    } else {
+        // BACK FACE CAP (revealed cleanly past 90°; mirrored X so text reads right-side-up)
+        matrixVals[0] = -m00; matrixVals[1] = m01; matrixVals[2] = cbx
+        matrixVals[3] = -m10; matrixVals[4] = m11; matrixVals[5] = cby
+        matrixVals[6] = 0f;   matrixVals[7] = 0f;  matrixVals[8] = 1f
+        capMatrix.setValues(matrixVals)
+
+        native.save()
+        native.concat(capMatrix)
+
+        paint.style = Paint.Style.FILL
+        paint.shader = shaders.bezelBase
+        native.drawCircle(0f, 0f, 374.5f, paint)
+
+        native.save()
+        native.clipPath(ringClipPath)
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.shader = null
+        paint.color = withAlpha(palette.bezelChannelDark, 0.74f)
+        paint.strokeWidth = 46f
+        native.drawCircle(0f, 0f, 353f, paint)
+
+        paint.color = withAlpha(palette.bezelTopArc, 0.78f)
+        paint.strokeWidth = 32f
+        native.drawArc(-353f, -353f, 353f, 353f, -142f, 84f, false, paint)
+
+        paint.shader = shaders.bezelRightCrescent
+        paint.strokeWidth = 42f
+        native.drawArc(-353f, -353f, 353f, 353f, 14f, 52f, false, paint)
+
+        paint.shader = null
+        paint.color = withAlpha(palette.bezelBotLeftGlow, 0.72f)
+        paint.strokeWidth = 28f
+        native.drawArc(-353f, -353f, 353f, 353f, 110f, 56f, false, paint)
+        native.restore()
+
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        paint.color = 0xFF04020A.toInt()
+        native.drawCircle(0f, 0f, 334f, paint)
+
+        native.save()
+        native.clipPath(faceClipPath)
+        paint.shader = shaders.faceTopSheen
+        paint.alpha = 225
+        native.drawCircle(0f, 0f, 334f, paint)
+        paint.shader = shaders.faceBotSheen
+        paint.alpha = 230
+        native.drawCircle(0f, 0f, 334f, paint)
+        paint.alpha = 255
+
+        native.save()
+        native.translate(sy * 20f, sp * 20f)
+        paint.style = Paint.Style.STROKE
+        paint.shader = null
+        paint.color = withAlpha(palette.backInk, 0.30f)
+        paint.strokeWidth = 4.2f
+        drawMilestoneMotif(native, badge.motif, 0f, 0f, 1.32f, paint)
+
+        textPaint.shader = null
+        textPaint.style = Paint.Style.FILL
+        textPaint.typeface = coinTypeface
+        textPaint.letterSpacing = 0.28f
+        textPaint.textSize = 44f
+        textPaint.color = withAlpha(palette.backInk, 0.56f)
+        val fmZen = textPaint.fontMetrics
+        native.drawText("ZEN", 0f, -(fmZen.ascent + fmZen.descent) * 0.5f, textPaint)
+
+        textPaint.letterSpacing = 0.14f
+        textPaint.textSize = 24f
+        textPaint.color = withAlpha(palette.backInk, 0.42f)
+        native.drawText(backDateText, 0f, 218f, textPaint)
+        native.restore()
+
+        native.restore()
+
+        paint.style = Paint.Style.STROKE
+        paint.shader = shaders.innerRing
+        paint.alpha = 215
+        paint.strokeWidth = 2.6f
+        native.drawCircle(0f, 0f, 334f, paint)
+        paint.alpha = 165
+        paint.strokeWidth = 3.5f
+        native.drawCircle(0f, 0f, 372f, paint)
+        paint.alpha = 255
+
+        native.restore()
+    }
+
+    native.restore()
 }
+
+private val WALL_DEPTH_COLORS = intArrayOf(0x57FFFFFF, 0x100B0824, 0x6206041C, 0x38B48CFF, 0x5CFFFFFF)
+private val WALL_DEPTH_STOPS = floatArrayOf(0.00f, 0.16f, 0.52f, 0.86f, 1.00f)
 
 private fun drawMilestoneMotif(
     canvas: android.graphics.Canvas,
