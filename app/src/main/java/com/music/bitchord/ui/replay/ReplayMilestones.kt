@@ -8,7 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
-import android.graphics.SweepGradient
+import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,7 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,7 +26,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -53,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,12 +66,11 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -91,7 +89,10 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.round
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -109,17 +110,49 @@ internal enum class MilestoneMotif {
 }
 
 internal class LiquidGlassPalette(
-    val rimColors: IntArray,
-    val rimStops: FloatArray,
-    val edgeColors: IntArray,
-    val dishTint: Int,
-    val causticA: Int,
-    val causticB: Int,
-    val etchTop: Int,
-    val etchBot: Int,
-    val textTop: Color,
-    val textBot: Color,
-    val textEnd: Color,
+    val wallBase: IntArray,
+    val wallTopLeftHi: Int,
+    val wallTopLeftMid: Int,
+    val wallMidShadow: Int,
+    val wallBotLeftCore: Int,
+    val wallBotLeftMid: Int,
+    val wallBotAccent: Int,
+    val wallBotRightCore: Int,
+    val wallBotRightMid: Int,
+    val wallMidRightCore: Int,
+    val wallMidRightMid: Int,
+    val wallTopRightCore: Int,
+    val wallTopRightMid: Int,
+    val bezelBase: IntArray,
+    val bezelChannelDark: Int,
+    val bezelLeftCore: Int,
+    val bezelTopArc: Int,
+    val bezelRightCrescent: IntArray,
+    val bezelRightRibbon: Int,
+    val bezelRightMid: IntArray,
+    val bezelRightMidRibbon: Int,
+    val bezelPocketDark: Int,
+    val bezelBotLeftGlow: Int,
+    val innerRing: IntArray,
+    val faceTopSheen: Int,
+    val faceTopSheenMid: Int,
+    val faceBotSheen: Int,
+    val faceRightBleed: Int,
+    val faceRightBleedMid: Int,
+    val starAmbient: Int,
+    val motifBloomWide: Int,
+    val motifBloomTight: Int,
+    val motifDepthEdge: Int,
+    val motifStroke: IntArray,
+    val motifHi: IntArray,
+    val numGlowWide: Int,
+    val numGlowTight: Int,
+    val numFill: IntArray,
+    val numRim: IntArray,
+    val flareCore: Int,
+    val flareMid: Int,
+    val haloColor: Int,
+    val backInk: Int,
 )
 
 internal data class MilestoneBadge(
@@ -150,147 +183,372 @@ private data class MilestoneSpec(
 )
 
 private val GLASS_IN_PROGRESS = LiquidGlassPalette(
-    rimColors = intArrayOf(
-        0xFF141416.toInt(), 0xFF8E8E94.toInt(), 0xFFF2F2F7.toInt(),
-        0xFF242428.toInt(), 0xFFA2A2AA.toInt(), 0xFF121214.toInt(),
-        0xFFD4D4DC.toInt(), 0xFF54545C.toInt(), 0xFF2C2C32.toInt(), 0xFF141416.toInt(),
-    ),
-    rimStops = floatArrayOf(0.00f, 0.10f, 0.21f, 0.34f, 0.48f, 0.60f, 0.72f, 0.84f, 0.94f, 1.00f),
-    edgeColors = intArrayOf(0xFF121214.toInt(), 0xFF9A9AA2.toInt(), 0xFF26262A.toInt(), 0xFFB8B8C0.toInt(), 0xFFE4E4EC.toInt(), 0xFF141417.toInt()),
-    dishTint = 0xFF161619.toInt(),
-    causticA = 0x1AFFFFFF,
-    causticB = 0x14D2D2DC,
-    etchTop = 0xFFB8B8BE.toInt(),
-    etchBot = 0xFF68686F.toInt(),
-    textTop = Color(0xFFCECED4),
-    textBot = Color(0xFF8E8E94),
-    textEnd = Color(0xFF68686F),
+    wallBase = intArrayOf(0xFF565862.toInt(), 0xFF34363E.toInt(), 0xFF18191E.toInt(), 0xFF4B4D57.toInt(), 0xFF5E616C.toInt()),
+    wallTopLeftHi = 0xFFD4D7E2.toInt(),
+    wallTopLeftMid = 0xFF7C808E.toInt(),
+    wallMidShadow = 0xFF0E0F14.toInt(),
+    wallBotLeftCore = 0xFFF4F5FA.toInt(),
+    wallBotLeftMid = 0xFFA6A9B6.toInt(),
+    wallBotAccent = 0xFF545864.toInt(),
+    wallBotRightCore = 0xFFD8DCE6.toInt(),
+    wallBotRightMid = 0xFF707482.toInt(),
+    wallMidRightCore = 0xFFE2E4EC.toInt(),
+    wallMidRightMid = 0xFF848896.toInt(),
+    wallTopRightCore = 0xFFF2F3F8.toInt(),
+    wallTopRightMid = 0xFF9498A6.toInt(),
+    bezelBase = intArrayOf(0xFF646772.toInt(), 0xFF3A3C44.toInt(), 0xFF222329.toInt(), 0xFF18191E.toInt(), 0xFF444650.toInt()),
+    bezelChannelDark = 0xFF141519.toInt(),
+    bezelLeftCore = 0xFF32343C.toInt(),
+    bezelTopArc = 0xFF5A5D68.toInt(),
+    bezelRightCrescent = intArrayOf(0x00444854, 0xCC8A8E9C.toInt(), 0xE6CFD2DC.toInt(), 0xCC9A9EAE.toInt(), 0x00646874),
+    bezelRightRibbon = 0xFFECEEF4.toInt(),
+    bezelRightMid = intArrayOf(0x00525662, 0xCCA8ACB8.toInt(), 0xCC8E92A0.toInt(), 0x00484C58),
+    bezelRightMidRibbon = 0xFFF2F4FA.toInt(),
+    bezelPocketDark = 0xFF121318.toInt(),
+    bezelBotLeftGlow = 0xFFB8BCC8.toInt(),
+    innerRing = intArrayOf(0xFFEAECEF.toInt(), 0xFF9E9FA8.toInt(), 0xFF4A4B52.toInt(), 0xFF6A6C76.toInt(), 0xFFD8DAE2.toInt(), 0xFF8C909C.toInt()),
+    faceTopSheen = 0xFF1B2028.toInt(),
+    faceTopSheenMid = 0xFF11141A.toInt(),
+    faceBotSheen = 0xFF191920.toInt(),
+    faceRightBleed = 0xFF6E7482.toInt(),
+    faceRightBleedMid = 0xFF252832.toInt(),
+    starAmbient = 0xFF5A5E6A.toInt(),
+    motifBloomWide = 0xFF727684.toInt(),
+    motifBloomTight = 0xFF989CA8.toInt(),
+    motifDepthEdge = 0xFF1F2026.toInt(),
+    motifStroke = intArrayOf(0xFF808490.toInt(), 0xFFA2A6B2.toInt(), 0xFFC2C5D0.toInt(), 0xFF9094A0.toInt()),
+    motifHi = intArrayOf(0xFFC8CCD6.toInt(), 0xFFF0F2F7.toInt(), 0xFFD4D7E0.toInt(), 0xFFA4A8B4.toInt()),
+    numGlowWide = 0xFF6C707E.toInt(),
+    numGlowTight = 0xFF9EA2AE.toInt(),
+    numFill = intArrayOf(0xFF969AA6.toInt(), 0xFFC6C9D4.toInt(), 0xFFE6E8F0.toInt(), 0xFFB8BCC8.toInt(), 0xFF8C909C.toInt()),
+    numRim = intArrayOf(0xFFD2D5DF.toInt(), 0xFFF4F6FA.toInt(), 0xFFA2A6B2.toInt()),
+    flareCore = 0xFFE4E6EE.toInt(),
+    flareMid = 0xFF9C9FA8.toInt(),
+    haloColor = 0xFF565A66.toInt(),
+    backInk = 0xFF9E9FA8.toInt(),
 )
 
-private val GLASS_CYAN_MINT = LiquidGlassPalette(
-    rimColors = intArrayOf(
-        0xFF101A36.toInt(), 0xFF4AD5FF.toInt(), 0xFF9CFCE8.toInt(),
-        0xFF1A2D66.toInt(), 0xFF5268F5.toInt(), 0xFF0C1228.toInt(),
-        0xFF76F6DC.toInt(), 0xFF3FA8FF.toInt(), 0xFF263890.toInt(), 0xFF101A36.toInt(),
-    ),
-    rimStops = floatArrayOf(0.00f, 0.09f, 0.19f, 0.31f, 0.43f, 0.55f, 0.67f, 0.79f, 0.91f, 1.00f),
-    edgeColors = intArrayOf(0xFF0A1524.toInt(), 0xFF4DE8CC.toInt(), 0xFF162854.toInt(), 0xFF5A78FF.toInt(), 0xFF8FFCF0.toInt(), 0xFF0D1729.toInt()),
-    dishTint = 0xFF111E3A.toInt(),
-    causticA = 0x3874E8FF,
-    causticB = 0x336272FF,
-    etchTop = 0xFF9EC5FF.toInt(),
-    etchBot = 0xFF4E66E8.toInt(),
-    textTop = Color(0xFFE2F5FF),
-    textBot = Color(0xFF6CBCEB),
-    textEnd = Color(0xFF4E66E8),
-)
-
-private val GLASS_EMERALD_CYAN = LiquidGlassPalette(
-    rimColors = intArrayOf(
-        0xFF0B221C.toInt(), 0xFF4EEB90.toInt(), 0xFFE5FFBF.toInt(),
-        0xFF113A44.toInt(), 0xFF38D5EE.toInt(), 0xFF091A26.toInt(),
-        0xFF34E08C.toInt(), 0xFF7EF5E0.toInt(), 0xFF174A5A.toInt(), 0xFF0B221C.toInt(),
-    ),
-    rimStops = floatArrayOf(0.00f, 0.10f, 0.22f, 0.34f, 0.48f, 0.60f, 0.72f, 0.84f, 0.93f, 1.00f),
-    edgeColors = intArrayOf(0xFF081A14.toInt(), 0xFF4AE68C.toInt(), 0xFF143844.toInt(), 0xFF5AE4EE.toInt(), 0xFFA8FFE4.toInt(), 0xFF09181D.toInt()),
-    dishTint = 0xFF0D2528.toInt(),
-    causticA = 0x335CECB2,
-    causticB = 0x2E42D4EC,
-    etchTop = 0xFFA8FAF0.toInt(),
-    etchBot = 0xFF32C7C4.toInt(),
-    textTop = Color(0xFFE0FCFF),
-    textBot = Color(0xFF6ADBE0),
-    textEnd = Color(0xFF32C7C4),
+// Exact Apple Music 3D Crystal Violet/Cobalt/Aqua Palette (matched from milestone-badge-v3)
+private val GLASS_VIOLET_MAGENTA = LiquidGlassPalette(
+    wallBase = intArrayOf(0xFF35A6FF.toInt(), 0xFF2754D8.toInt(), 0xFF191B68.toInt(), 0xFF6B44E0.toInt(), 0xFF38A6FF.toInt()),
+    wallTopLeftHi = 0xFF62D2FF.toInt(),
+    wallTopLeftMid = 0xFF2D88FF.toInt(),
+    wallMidShadow = 0xFF0B0E3E.toInt(),
+    wallBotLeftCore = 0xFFFFF2FF.toInt(),
+    wallBotLeftMid = 0xFFF6C2FF.toInt(),
+    wallBotAccent = 0xFF3A74FF.toInt(),
+    wallBotRightCore = 0xFF7CE8FF.toInt(),
+    wallBotRightMid = 0xFF1DA2FF.toInt(),
+    wallMidRightCore = 0xFFE4B2FF.toInt(),
+    wallMidRightMid = 0xFF945EFF.toInt(),
+    wallTopRightCore = 0xFFFFF0FF.toInt(),
+    wallTopRightMid = 0xFFB480FF.toInt(),
+    bezelBase = intArrayOf(0xFF8B4CF0.toInt(), 0xFF5622C8.toInt(), 0xFF34138A.toInt(), 0xFF221368.toInt(), 0xFF4E2EC8.toInt()),
+    bezelChannelDark = 0xFF180A4E.toInt(),
+    bezelLeftCore = 0xFF3C1394.toInt(),
+    bezelTopArc = 0xFF3D38E8.toInt(),
+    bezelRightCrescent = intArrayOf(0x002260FF, 0xF21D96FF.toInt(), 0xFF5CD8FF.toInt(), 0xF296E4FF.toInt(), 0x00D4B8FF),
+    bezelRightRibbon = 0xFFB6F2FF.toInt(),
+    bezelRightMid = intArrayOf(0x007A42E8, 0xF5D89EFF.toInt(), 0xEBB888FF.toInt(), 0x003868FF),
+    bezelRightMidRibbon = 0xFFF0D4FF.toInt(),
+    bezelPocketDark = 0xFF121444.toInt(),
+    bezelBotLeftGlow = 0xFFCAA2FF.toInt(),
+    innerRing = intArrayOf(0xFFFFE8FF.toInt(), 0xFFB986FF.toInt(), 0xFF582ED0.toInt(), 0xFF7048E8.toInt(), 0xFFE4C6FF.toInt(), 0xFF9A88FF.toInt()),
+    faceTopSheen = 0xFF0D3B5C.toInt(),
+    faceTopSheenMid = 0xFF09243D.toInt(),
+    faceBotSheen = 0xFF211330.toInt(),
+    faceRightBleed = 0xFF1CA0FF.toInt(),
+    faceRightBleedMid = 0xFF073274.toInt(),
+    starAmbient = 0xFF7C20E8.toInt(),
+    motifBloomWide = 0xFF8A20F8.toInt(),
+    motifBloomTight = 0xFFB634FF.toInt(),
+    motifDepthEdge = 0xFF340A72.toInt(),
+    motifStroke = intArrayOf(0xFF7A46EE.toInt(), 0xFF9E36FA.toInt(), 0xFFC236FF.toInt(), 0xFFA420F5.toInt()),
+    motifHi = intArrayOf(0xFFC2A4FF.toInt(), 0xFFF2C4FF.toInt(), 0xFFE090FF.toInt(), 0xFFB858FF.toInt()),
+    numGlowWide = 0xFFA828FF.toInt(),
+    numGlowTight = 0xFFD052FF.toInt(),
+    numFill = intArrayOf(0xFF9F42F0.toInt(), 0xFFD27AFF.toInt(), 0xFFF2B8FF.toInt(), 0xFFE870FF.toInt(), 0xFFCF36FF.toInt()),
+    numRim = intArrayOf(0xFFD8A8FF.toInt(), 0xFFFFE4FF.toInt(), 0xFFD868FF.toInt()),
+    flareCore = 0xFFFFE6FF.toInt(),
+    flareMid = 0xFFCF88FF.toInt(),
+    haloColor = 0xFF4F22E8.toInt(),
+    backInk = 0xFFC8B6FF.toInt(),
 )
 
 private val GLASS_COBALT = LiquidGlassPalette(
-    rimColors = intArrayOf(
-        0xFF0C1530.toInt(), 0xFF3CC6FF.toInt(), 0xFF98F5FF.toInt(),
-        0xFF182866.toInt(), 0xFF4F60F2.toInt(), 0xFF0B1126.toInt(),
-        0xFF58D6FF.toInt(), 0xFF3968F0.toInt(), 0xFF0C1530.toInt(),
-    ),
-    rimStops = floatArrayOf(0.00f, 0.11f, 0.23f, 0.36f, 0.50f, 0.64f, 0.76f, 0.88f, 1.00f),
-    edgeColors = intArrayOf(0xFF0B142C.toInt(), 0xFF4ECDF5.toInt(), 0xFF1C3078.toInt(), 0xFF4E62ED.toInt(), 0xFF8AE8FF.toInt(), 0xFF0B1226.toInt()),
-    dishTint = 0xFF0F1B3B.toInt(),
-    causticA = 0x3358BAFF,
-    causticB = 0x335266F5,
-    etchTop = 0xFF9EC2FF.toInt(),
-    etchBot = 0xFF466AE6.toInt(),
-    textTop = Color(0xFFE4F3FF),
-    textBot = Color(0xFF6EB4F2),
-    textEnd = Color(0xFF466AE6),
+    wallBase = intArrayOf(0xFF46DCFF.toInt(), 0xFF2464F2.toInt(), 0xFF0E1B5E.toInt(), 0xFF4C5AF4.toInt(), 0xFF3CC8FF.toInt()),
+    wallTopLeftHi = 0xFF88F4FF.toInt(),
+    wallTopLeftMid = 0xFF2DA2FF.toInt(),
+    wallMidShadow = 0xFF081038.toInt(),
+    wallBotLeftCore = 0xFFE8F6FF.toInt(),
+    wallBotLeftMid = 0xFF8EC8FF.toInt(),
+    wallBotAccent = 0xFF2858F8.toInt(),
+    wallBotRightCore = 0xFF7CF4FF.toInt(),
+    wallBotRightMid = 0xFF1AA4FF.toInt(),
+    wallMidRightCore = 0xFF9CC2FF.toInt(),
+    wallMidRightMid = 0xFF4E6CF8.toInt(),
+    wallTopRightCore = 0xFFEBF8FF.toInt(),
+    wallTopRightMid = 0xFF72A8FF.toInt(),
+    bezelBase = intArrayOf(0xFF4C72F5.toInt(), 0xFF2440C8.toInt(), 0xFF122276.toInt(), 0xFF0C1854.toInt(), 0xFF3052D6.toInt()),
+    bezelChannelDark = 0xFF0A1444.toInt(),
+    bezelLeftCore = 0xFF183094.toInt(),
+    bezelTopArc = 0xFF2484F5.toInt(),
+    bezelRightCrescent = intArrayOf(0x001858FF, 0xF222A4FF.toInt(), 0xFF72ECFF.toInt(), 0xF2B2F6FF.toInt(), 0x0088C2FF),
+    bezelRightRibbon = 0xFFD6FAFF.toInt(),
+    bezelRightMid = intArrayOf(0x003456E8, 0xF596BEFF.toInt(), 0xEB6E94FF.toInt(), 0x002460FF),
+    bezelRightMidRibbon = 0xFFE4F0FF.toInt(),
+    bezelPocketDark = 0xFF0A143C.toInt(),
+    bezelBotLeftGlow = 0xFF8EC2FF.toInt(),
+    innerRing = intArrayOf(0xFFE6F6FF.toInt(), 0xFF7EB6FF.toInt(), 0xFF2E54D8.toInt(), 0xFF4678F0.toInt(), 0xFFC2E8FF.toInt(), 0xFF6CA4FF.toInt()),
+    faceTopSheen = 0xFF0B3860.toInt(),
+    faceTopSheenMid = 0xFF082240.toInt(),
+    faceBotSheen = 0xFF101936.toInt(),
+    faceRightBleed = 0xFF24B4FF.toInt(),
+    faceRightBleedMid = 0xFF07347A.toInt(),
+    starAmbient = 0xFF2E68F5.toInt(),
+    motifBloomWide = 0xFF2A62F8.toInt(),
+    motifBloomTight = 0xFF4C9EFF.toInt(),
+    motifDepthEdge = 0xFF0E206E.toInt(),
+    motifStroke = intArrayOf(0xFF3E6EF5.toInt(), 0xFF46A2FF.toInt(), 0xFF72D4FF.toInt(), 0xFF4278F8.toInt()),
+    motifHi = intArrayOf(0xFFA8D6FF.toInt(), 0xFFE2F6FF.toInt(), 0xFF9CD8FF.toInt(), 0xFF6CA2FF.toInt()),
+    numGlowWide = 0xFF3474FF.toInt(),
+    numGlowTight = 0xFF62B8FF.toInt(),
+    numFill = intArrayOf(0xFF4C7CF8.toInt(), 0xFF78C2FF.toInt(), 0xFFD8F4FF.toInt(), 0xFF82CCFF.toInt(), 0xFF4A86FF.toInt()),
+    numRim = intArrayOf(0xFFAED8FF.toInt(), 0xFFEBF8FF.toInt(), 0xFF72B0FF.toInt()),
+    flareCore = 0xFFE6F8FF.toInt(),
+    flareMid = 0xFF7AC8FF.toInt(),
+    haloColor = 0xFF265CE8.toInt(),
+    backInk = 0xFFAED4FF.toInt(),
 )
 
-private val GLASS_GOLD_AMBER = LiquidGlassPalette(
-    rimColors = intArrayOf(
-        0xFF2B1504.toInt(), 0xFFF5B82E.toInt(), 0xFFFFF0B8.toInt(),
-        0xFF662806.toInt(), 0xFFF0881A.toInt(), 0xFF241003.toInt(),
-        0xFFFFD666.toInt(), 0xFFD96412.toInt(), 0xFF2B1504.toInt(),
-    ),
-    rimStops = floatArrayOf(0.00f, 0.11f, 0.23f, 0.35f, 0.49f, 0.62f, 0.74f, 0.86f, 1.00f),
-    edgeColors = intArrayOf(0xFF261204.toInt(), 0xFFF2B632.toInt(), 0xFF6E2B07.toInt(), 0xFFF7C948.toInt(), 0xFFFFEBA0.toInt(), 0xFF241104.toInt()),
-    dishTint = 0xFF261708.toInt(),
-    causticA = 0x38FFCE56,
-    causticB = 0x33E8781A,
-    etchTop = 0xFFFFE9A3.toInt(),
-    etchBot = 0xFFD98C1E.toInt(),
-    textTop = Color(0xFFFFF3CC),
-    textBot = Color(0xFFE8AE42),
-    textEnd = Color(0xFFD98C1E),
+private val GLASS_CYAN_MINT = LiquidGlassPalette(
+    wallBase = intArrayOf(0xFF5AFCE0.toInt(), 0xFF24B8E8.toInt(), 0xFF0E2852.toInt(), 0xFF3E78F2.toInt(), 0xFF52F4DC.toInt()),
+    wallTopLeftHi = 0xFFA4FFF0.toInt(),
+    wallTopLeftMid = 0xFF34D4EE.toInt(),
+    wallMidShadow = 0xFF081B34.toInt(),
+    wallBotLeftCore = 0xFFE8FFF8.toInt(),
+    wallBotLeftMid = 0xFF8CF8E4.toInt(),
+    wallBotAccent = 0xFF2896F2.toInt(),
+    wallBotRightCore = 0xFF90FFE8.toInt(),
+    wallBotRightMid = 0xFF22D4C8.toInt(),
+    wallMidRightCore = 0xFFA2E8FF.toInt(),
+    wallMidRightMid = 0xFF4EA6F8.toInt(),
+    wallTopRightCore = 0xFFE8FFFC.toInt(),
+    wallTopRightMid = 0xFF76E4F0.toInt(),
+    bezelBase = intArrayOf(0xFF3AC8C0.toInt(), 0xFF1A78A8.toInt(), 0xFF0F3666.toInt(), 0xFF0B2246.toInt(), 0xFF2484B8.toInt()),
+    bezelChannelDark = 0xFF081E38.toInt(),
+    bezelLeftCore = 0xFF144E78.toInt(),
+    bezelTopArc = 0xFF28B8DE.toInt(),
+    bezelRightCrescent = intArrayOf(0x001888CC, 0xF22ADCA8.toInt(), 0xFF7CFCE4.toInt(), 0xF2BAFFF2.toInt(), 0x0078D8FF),
+    bezelRightRibbon = 0xFFD8FFF8.toInt(),
+    bezelRightMid = intArrayOf(0x002688C8, 0xF58EE8FF.toInt(), 0xEB5EC2F8.toInt(), 0x002468CC),
+    bezelRightMidRibbon = 0xFFE4FAFF.toInt(),
+    bezelPocketDark = 0xFF092036.toInt(),
+    bezelBotLeftGlow = 0xFF8CF2E6.toInt(),
+    innerRing = intArrayOf(0xFFE6FFFA.toInt(), 0xFF7EECE0.toInt(), 0xFF2684B8.toInt(), 0xFF3EB4D8.toInt(), 0xFFC2FAF4.toInt(), 0xFF66CAE8.toInt()),
+    faceTopSheen = 0xFF0A4248.toInt(),
+    faceTopSheenMid = 0xFF082834.toInt(),
+    faceBotSheen = 0xFF0E2034.toInt(),
+    faceRightBleed = 0xFF34ECC8.toInt(),
+    faceRightBleedMid = 0xFF084256.toInt(),
+    starAmbient = 0xFF24B8CC.toInt(),
+    motifBloomWide = 0xFF22B8C8.toInt(),
+    motifBloomTight = 0xFF4CECD4.toInt(),
+    motifDepthEdge = 0xFF0A3444.toInt(),
+    motifStroke = intArrayOf(0xFF3498F2.toInt(), 0xFF38D4D8.toInt(), 0xFF6CFCE0.toInt(), 0xFF34B8DC.toInt()),
+    motifHi = intArrayOf(0xFFA2F4EE.toInt(), 0xFFE4FFFA.toInt(), 0xFF9CF2F8.toInt(), 0xFF6AC6E8.toInt()),
+    numGlowWide = 0xFF28C2CC.toInt(),
+    numGlowTight = 0xFF5CEEE0.toInt(),
+    numFill = intArrayOf(0xFF46A8F0.toInt(), 0xFF6EE6DC.toInt(), 0xFFD8FFF8.toInt(), 0xFF7CEAE6.toInt(), 0xFF3EBAD8.toInt()),
+    numRim = intArrayOf(0xFFA8F6EE.toInt(), 0xFFE8FFFC.toInt(), 0xFF6CD6D8.toInt()),
+    flareCore = 0xFFE6FFFC.toInt(),
+    flareMid = 0xFF74ECD8.toInt(),
+    haloColor = 0xFF1FA6B8.toInt(),
+    backInk = 0xFFA2F0E8.toInt(),
 )
 
-private val GLASS_VIOLET_MAGENTA = LiquidGlassPalette(
-    rimColors = intArrayOf(
-        0xFF1A0D30.toInt(), 0xFF6284FA.toInt(), 0xFFC6B8FF.toInt(),
-        0xFF3D1763.toInt(), 0xFFE070EB.toInt(), 0xFF180B29.toInt(),
-        0xFFF29BE6.toInt(), 0xFF7A54EB.toInt(), 0xFF1A0D30.toInt(),
-    ),
-    rimStops = floatArrayOf(0.00f, 0.12f, 0.24f, 0.37f, 0.51f, 0.64f, 0.76f, 0.88f, 1.00f),
-    edgeColors = intArrayOf(0xFF1B0D33.toInt(), 0xFF6A84F5.toInt(), 0xFF4B1D78.toInt(), 0xFFE278EB.toInt(), 0xFFF5B8F0.toInt(), 0xFF190C2B.toInt()),
-    dishTint = 0xFF1C1133.toInt(),
-    causticA = 0x33DC80F5,
-    causticB = 0x2E7486FA,
-    etchTop = 0xFFE4BDFF.toInt(),
-    etchBot = 0xFF9E5BE0.toInt(),
-    textTop = Color(0xFFF5E3FF),
-    textBot = Color(0xFFC48CF0),
-    textEnd = Color(0xFF9E5BE0),
+private val GLASS_EMERALD_CYAN = LiquidGlassPalette(
+    wallBase = intArrayOf(0xFF6AF29E.toInt(), 0xFF20B87C.toInt(), 0xFF0B2E28.toInt(), 0xFF28B4CC.toInt(), 0xFF4CE8A0.toInt()),
+    wallTopLeftHi = 0xFFC2FFCA.toInt(),
+    wallTopLeftMid = 0xFF34DC8C.toInt(),
+    wallMidShadow = 0xFF071E18.toInt(),
+    wallBotLeftCore = 0xFFEBFFF0.toInt(),
+    wallBotLeftMid = 0xFF98F6B8.toInt(),
+    wallBotAccent = 0xFF22B496.toInt(),
+    wallBotRightCore = 0xFF8CF4FF.toInt(),
+    wallBotRightMid = 0xFF22C4D8.toInt(),
+    wallMidRightCore = 0xFFA0F8D0.toInt(),
+    wallMidRightMid = 0xFF38CE98.toInt(),
+    wallTopRightCore = 0xFFEFFFF4.toInt(),
+    wallTopRightMid = 0xFF7AE8B8.toInt(),
+    bezelBase = intArrayOf(0xFF34C484.toInt(), 0xFF167A5A.toInt(), 0xFF0C3C34.toInt(), 0xFF082624.toInt(), 0xFF1E8474.toInt()),
+    bezelChannelDark = 0xFF07221C.toInt(),
+    bezelLeftCore = 0xFF12543E.toInt(),
+    bezelTopArc = 0xFF2CC87C.toInt(),
+    bezelRightCrescent = intArrayOf(0x00168898, 0xF224CAD8.toInt(), 0xFF7CF4F0.toInt(), 0xF2C0FFF6.toInt(), 0x006CE0B0),
+    bezelRightRibbon = 0xFFDCFFF8.toInt(),
+    bezelRightMid = intArrayOf(0x00249674, 0xF58AF6B8.toInt(), 0xEB52D8A0.toInt(), 0x001A7478),
+    bezelRightMidRibbon = 0xFFE4FFF0.toInt(),
+    bezelPocketDark = 0xFF07221C.toInt(),
+    bezelBotLeftGlow = 0xFF96F2BA.toInt(),
+    innerRing = intArrayOf(0xFFE8FFF0.toInt(), 0xFF7CE8A8.toInt(), 0xFF208468.toInt(), 0xFF34B8A8.toInt(), 0xFFC2FCE2.toInt(), 0xFF5ED4AC.toInt()),
+    faceTopSheen = 0xFF0B4036.toInt(),
+    faceTopSheenMid = 0xFF082824.toInt(),
+    faceBotSheen = 0xFF0B241E.toInt(),
+    faceRightBleed = 0xFF34DCE0.toInt(),
+    faceRightBleedMid = 0xFF084244.toInt(),
+    starAmbient = 0xFF24BC88.toInt(),
+    motifBloomWide = 0xFF20B87C.toInt(),
+    motifBloomTight = 0xFF4AE8A4.toInt(),
+    motifDepthEdge = 0xFF083424.toInt(),
+    motifStroke = intArrayOf(0xFF32C87E.toInt(), 0xFF3CE0AC.toInt(), 0xFF6EF4D4.toInt(), 0xFF2EC49E.toInt()),
+    motifHi = intArrayOf(0xFFA2F8CC.toInt(), 0xFFE6FFF4.toInt(), 0xFF9CF2E4.toInt(), 0xFF62D4A8.toInt()),
+    numGlowWide = 0xFF24C086.toInt(),
+    numGlowTight = 0xFF56ECA8.toInt(),
+    numFill = intArrayOf(0xFF3CD08C.toInt(), 0xFF6CEAB8.toInt(), 0xFFD8FFF0.toInt(), 0xFF76ECE0.toInt(), 0xFF38C8B0.toInt()),
+    numRim = intArrayOf(0xFFA6F8D0.toInt(), 0xFFE8FFF6.toInt(), 0xFF66D8B4.toInt()),
+    flareCore = 0xFFE8FFF4.toInt(),
+    flareMid = 0xFF72ECAC.toInt(),
+    haloColor = 0xFF1CA674.toInt(),
+    backInk = 0xFFA2F2CC.toInt(),
 )
 
 private val GLASS_EMERALD_GOLD = LiquidGlassPalette(
-    rimColors = intArrayOf(
-        0xFF10240C.toInt(), 0xFF6CE052.toInt(), 0xFFF5F29E.toInt(),
-        0xFF2A3D0E.toInt(), 0xFFE0C034.toInt(), 0xFF0D1F0B.toInt(),
-        0xFF5ED964.toInt(), 0xFFB8E858.toInt(), 0xFF10240C.toInt(),
-    ),
-    rimStops = floatArrayOf(0.00f, 0.12f, 0.24f, 0.37f, 0.51f, 0.64f, 0.76f, 0.88f, 1.00f),
-    edgeColors = intArrayOf(0xFF0E1E0B.toInt(), 0xFF64D952.toInt(), 0xFF3A4A10.toInt(), 0xFFD9C238.toInt(), 0xFFC6F288.toInt(), 0xFF0F210D.toInt()),
-    dishTint = 0xFF132410.toInt(),
-    causticA = 0x2E84E660,
-    causticB = 0x29E8CE48,
-    etchTop = 0xFFC4F7B2.toInt(),
-    etchBot = 0xFF4CC44B.toInt(),
-    textTop = Color(0xFFE8FFE0),
-    textBot = Color(0xFF7CE074),
-    textEnd = Color(0xFF4CC44B),
+    wallBase = intArrayOf(0xFFB8F05C.toInt(), 0xFF5CC438.toInt(), 0xFF1A2E0E.toInt(), 0xFFC8A824.toInt(), 0xFF9AE04A.toInt()),
+    wallTopLeftHi = 0xFFF2FF9E.toInt(),
+    wallTopLeftMid = 0xFF7EE048.toInt(),
+    wallMidShadow = 0xFF101E08.toInt(),
+    wallBotLeftCore = 0xFFFCFFE4.toInt(),
+    wallBotLeftMid = 0xFFDCF28C.toInt(),
+    wallBotAccent = 0xFF8CC42A.toInt(),
+    wallBotRightCore = 0xFFFFEA8A.toInt(),
+    wallBotRightMid = 0xFFE0B424.toInt(),
+    wallMidRightCore = 0xFFD4FA96.toInt(),
+    wallMidRightMid = 0xFF82D648.toInt(),
+    wallTopRightCore = 0xFFFDFFEA.toInt(),
+    wallTopRightMid = 0xFFB8E86C.toInt(),
+    bezelBase = intArrayOf(0xFF88C83C.toInt(), 0xFF4A7E1E.toInt(), 0xFF243C0E.toInt(), 0xFF18280A.toInt(), 0xFF6A8C1E.toInt()),
+    bezelChannelDark = 0xFF142208.toInt(),
+    bezelLeftCore = 0xFF325614.toInt(),
+    bezelTopArc = 0xFF78CC32.toInt(),
+    bezelRightCrescent = intArrayOf(0x00886814, 0xF2D8B228.toInt(), 0xFFFCE672.toInt(), 0xF2FFF6B6.toInt(), 0x00A8D848),
+    bezelRightRibbon = 0xFFFFFAD2.toInt(),
+    bezelRightMid = intArrayOf(0x004A8824, 0xF5B6F27C.toInt(), 0xEB84D64A.toInt(), 0x0078841E),
+    bezelRightMidRibbon = 0xFFF0FFD8.toInt(),
+    bezelPocketDark = 0xFF142208.toInt(),
+    bezelBotLeftGlow = 0xFFD2F288.toInt(),
+    innerRing = intArrayOf(0xFFF6FFE0.toInt(), 0xFFAEE668.toInt(), 0xFF4E8220.toInt(), 0xFF9CB428.toInt(), 0xFFECF8A8.toInt(), 0xFF84CC46.toInt()),
+    faceTopSheen = 0xFF1D3B14.toInt(),
+    faceTopSheenMid = 0xFF12240C.toInt(),
+    faceBotSheen = 0xFF24240D.toInt(),
+    faceRightBleed = 0xFFE6C834.toInt(),
+    faceRightBleedMid = 0xFF42380A.toInt(),
+    starAmbient = 0xFF72B828.toInt(),
+    motifBloomWide = 0xFF68BA26.toInt(),
+    motifBloomTight = 0xFF9CE64C.toInt(),
+    motifDepthEdge = 0xFF20360A.toInt(),
+    motifStroke = intArrayOf(0xFF6CD446.toInt(), 0xFFA6E048.toInt(), 0xFFE8D84C.toInt(), 0xFF88CC3C.toInt()),
+    motifHi = intArrayOf(0xFFC8F69E.toInt(), 0xFFF8FFE0.toInt(), 0xFFEDF29E.toInt(), 0xFFA2D664.toInt()),
+    numGlowWide = 0xFF74C22E.toInt(),
+    numGlowTight = 0xFFB0EA5C.toInt(),
+    numFill = intArrayOf(0xFF78D84C.toInt(), 0xFFB6EC68.toInt(), 0xFFF4FFD4.toInt(), 0xFFE8E46C.toInt(), 0xFF96CC3C.toInt()),
+    numRim = intArrayOf(0xFFD0F8A4.toInt(), 0xFFFAFFE4.toInt(), 0xFFAFDC68.toInt()),
+    flareCore = 0xFFFAFFE4.toInt(),
+    flareMid = 0xFFB4EC68.toInt(),
+    haloColor = 0xFF62A622.toInt(),
+    backInk = 0xFFC8F09C.toInt(),
+)
+
+private val GLASS_GOLD_AMBER = LiquidGlassPalette(
+    wallBase = intArrayOf(0xFFFFD85A.toInt(), 0xFFE08C18.toInt(), 0xFF3E1C06.toInt(), 0xFFCC6810.toInt(), 0xFFF5B82E.toInt()),
+    wallTopLeftHi = 0xFFFFF2B0.toInt(),
+    wallTopLeftMid = 0xFFF5B428.toInt(),
+    wallMidShadow = 0xFF261004.toInt(),
+    wallBotLeftCore = 0xFFFFF8DC.toInt(),
+    wallBotLeftMid = 0xFFFFD884.toInt(),
+    wallBotAccent = 0xFFD97214.toInt(),
+    wallBotRightCore = 0xFFFFEA98.toInt(),
+    wallBotRightMid = 0xFFF5A420.toInt(),
+    wallMidRightCore = 0xFFFFDE96.toInt(),
+    wallMidRightMid = 0xFFE69624.toInt(),
+    wallTopRightCore = 0xFFFFF8E0.toInt(),
+    wallTopRightMid = 0xFFF5C458.toInt(),
+    bezelBase = intArrayOf(0xFFD68C22.toInt(), 0xFF8C480C.toInt(), 0xFF4A2006.toInt(), 0xFF301404.toInt(), 0xFF9E5610.toInt()),
+    bezelChannelDark = 0xFF281104.toInt(),
+    bezelLeftCore = 0xFF662A08.toInt(),
+    bezelTopArc = 0xFFE69A1E.toInt(),
+    bezelRightCrescent = intArrayOf(0x00A84E08, 0xF2F09C1C.toInt(), 0xFFFFD866.toInt(), 0xF2FFF0B8.toInt(), 0x00D87C18),
+    bezelRightRibbon = 0xFFFFF6CE.toInt(),
+    bezelRightMid = intArrayOf(0x009E4E0E, 0xF5FFD67E.toInt(), 0xEBF2A634.toInt(), 0x008C400A),
+    bezelRightMidRibbon = 0xFFFFF2C8.toInt(),
+    bezelPocketDark = 0xFF241004.toInt(),
+    bezelBotLeftGlow = 0xFFFFD67E.toInt(),
+    innerRing = intArrayOf(0xFFFFF4CC.toInt(), 0xFFF5BE4E.toInt(), 0xFF964A0E.toInt(), 0xFFC8781A.toInt(), 0xFFFFE6A0.toInt(), 0xFFE09C34.toInt()),
+    faceTopSheen = 0xFF42280B.toInt(),
+    faceTopSheenMid = 0xFF281808.toInt(),
+    faceBotSheen = 0xFF2B1609.toInt(),
+    faceRightBleed = 0xFFF5B228.toInt(),
+    faceRightBleedMid = 0xFF562C08.toInt(),
+    starAmbient = 0xFFD98216.toInt(),
+    motifBloomWide = 0xFFD67812.toInt(),
+    motifBloomTight = 0xFFF5AE2E.toInt(),
+    motifDepthEdge = 0xFF441A04.toInt(),
+    motifStroke = intArrayOf(0xFFE0881A.toInt(), 0xFFF5B632.toInt(), 0xFFFFD866.toInt(), 0xFFE0921E.toInt()),
+    motifHi = intArrayOf(0xFFFFE096.toInt(), 0xFFFFF8DC.toInt(), 0xFFFFE294.toInt(), 0xFFE6A644.toInt()),
+    numGlowWide = 0xFFDC7E14.toInt(),
+    numGlowTight = 0xFFF8BA3C.toInt(),
+    numFill = intArrayOf(0xFFE69622.toInt(), 0xFFFAC656.toInt(), 0xFFFFF4CC.toInt(), 0xFFFFD06A.toInt(), 0xFFE09020.toInt()),
+    numRim = intArrayOf(0xFFFFE4A0.toInt(), 0xFFFFF8DE.toInt(), 0xFFEBAA48.toInt()),
+    flareCore = 0xFFFFF6D8.toInt(),
+    flareMid = 0xFFFFCA62.toInt(),
+    haloColor = 0xFFC26E10.toInt(),
+    backInk = 0xFFFFE09C.toInt(),
 )
 
 private val GLASS_ROSE_PRISM = LiquidGlassPalette(
-    rimColors = intArrayOf(
-        0xFF260C18.toInt(), 0xFFF06A8A.toInt(), 0xFFFFD6E0.toInt(),
-        0xFF4F1432.toInt(), 0xFFB65EF0.toInt(), 0xFF210A15.toInt(),
-        0xFFF58EA8.toInt(), 0xFFE05678.toInt(), 0xFF260C18.toInt(),
-    ),
-    rimStops = floatArrayOf(0.00f, 0.12f, 0.24f, 0.38f, 0.52f, 0.65f, 0.77f, 0.89f, 1.00f),
-    edgeColors = intArrayOf(0xFF240A16.toInt(), 0xFFEB6C8C.toInt(), 0xFF4D1432.toInt(), 0xFFC26CF0.toInt(), 0xFFFFC4D4.toInt(), 0xFF1F0A14.toInt()),
-    dishTint = 0xFF26101B.toInt(),
-    causticA = 0x33F57694,
-    causticB = 0x2EB666F0,
-    etchTop = 0xFFFFC2D1.toInt(),
-    etchBot = 0xFFDE5B7B.toInt(),
-    textTop = Color(0xFFFFE6EC),
-    textBot = Color(0xFFEB8FA6),
-    textEnd = Color(0xFFDE5B7B),
+    wallBase = intArrayOf(0xFFFF7AA2.toInt(), 0xFFD83872.toInt(), 0xFF380C24.toInt(), 0xFFA244E6.toInt(), 0xFFF26C98.toInt()),
+    wallTopLeftHi = 0xFFFFC6DA.toInt(),
+    wallTopLeftMid = 0xFFF0588A.toInt(),
+    wallMidShadow = 0xFF240818.toInt(),
+    wallBotLeftCore = 0xFFFFECF2.toInt(),
+    wallBotLeftMid = 0xFFFFA8C8.toInt(),
+    wallBotAccent = 0xFFC23688.toInt(),
+    wallBotRightCore = 0xFFECA8FF.toInt(),
+    wallBotRightMid = 0xFFC252F2.toInt(),
+    wallMidRightCore = 0xFFFFB2D2.toInt(),
+    wallMidRightMid = 0xFFE65C98.toInt(),
+    wallTopRightCore = 0xFFFFEEF4.toInt(),
+    wallTopRightMid = 0xFFF296BA.toInt(),
+    bezelBase = intArrayOf(0xFFD64E84.toInt(), 0xFF8C1E50.toInt(), 0xFF4A0E2C.toInt(), 0xFF2E0A1E.toInt(), 0xFF962872.toInt()),
+    bezelChannelDark = 0xFF240818.toInt(),
+    bezelLeftCore = 0xFF641438.toInt(),
+    bezelTopArc = 0xFFE24C84.toInt(),
+    bezelRightCrescent = intArrayOf(0x008A227A, 0xF2CC52F0.toInt(), 0xFFF49EFF.toInt(), 0xF2FFD2FF.toInt(), 0x00E8689E),
+    bezelRightRibbon = 0xFFFFE4FF.toInt(),
+    bezelRightMid = intArrayOf(0x00A62C66, 0xF5FFA6C8.toInt(), 0xEBF26C9E.toInt(), 0x00922C80),
+    bezelRightMidRibbon = 0xFFFFE0EC.toInt(),
+    bezelPocketDark = 0xFF220818.toInt(),
+    bezelBotLeftGlow = 0xFFFFAAC8.toInt(),
+    innerRing = intArrayOf(0xFFFFE4EE.toInt(), 0xFFF58AB2.toInt(), 0xFF942258.toInt(), 0xFFC44C9A.toInt(), 0xFFFFC8DE.toInt(), 0xFFE076A8.toInt()),
+    faceTopSheen = 0xFF421228.toInt(),
+    faceTopSheenMid = 0xFF280B1A.toInt(),
+    faceBotSheen = 0xFF260E28.toInt(),
+    faceRightBleed = 0xFFDC62F2.toInt(),
+    faceRightBleedMid = 0xFF4A1254.toInt(),
+    starAmbient = 0xFFD63878.toInt(),
+    motifBloomWide = 0xFFD43072.toInt(),
+    motifBloomTight = 0xFFF5629E.toInt(),
+    motifDepthEdge = 0xFF440A22.toInt(),
+    motifStroke = intArrayOf(0xFFE0487E.toInt(), 0xFFF568A2.toInt(), 0xFFDF68F8.toInt(), 0xFFD8468E.toInt()),
+    motifHi = intArrayOf(0xFFFFB2CC.toInt(), 0xFFFFE6F0.toInt(), 0xFFF8B8FF.toInt(), 0xFFE87CAE.toInt()),
+    numGlowWide = 0xFFDC387A.toInt(),
+    numGlowTight = 0xFFF86EA8.toInt(),
+    numFill = intArrayOf(0xFFE8528C.toInt(), 0xFFFF8CB8.toInt(), 0xFFFFD8E8.toInt(), 0xFFF68EE8.toInt(), 0xFFD84CA6.toInt()),
+    numRim = intArrayOf(0xFFFFB8D2.toInt(), 0xFFFFE8F2.toInt(), 0xFFEC84BE.toInt()),
+    flareCore = 0xFFFFE6F0.toInt(),
+    flareMid = 0xFFFF8EB6.toInt(),
+    haloColor = 0xFFC22868.toInt(),
+    backInk = 0xFFFFB8D2.toInt(),
 )
 
 /**
@@ -335,6 +593,9 @@ private val MILESTONE_SPECS: List<MilestoneSpec> = listOf(
 private val MINUTE_TIER_TARGETS = MILESTONE_SPECS.filter { it.category == MilestoneCategory.MINUTES }.map { it.target }
 private val SONG_TIER_TARGETS = MILESTONE_SPECS.filter { it.category == MilestoneCategory.SONGS }.map { it.target }
 private val ARTIST_TIER_TARGETS = MILESTONE_SPECS.filter { it.category == MilestoneCategory.ARTISTS }.map { it.target }
+
+private const val COIN_REST_YAW = 26f
+private const val COIN_REST_PITCH = -3f
 
 @Composable
 internal fun rememberMilestones(summary: ReplaySummary?): List<MilestoneBadge> {
@@ -438,9 +699,9 @@ internal fun ReplayMilestonesSection(
             Text(
                 text = "Your Milestones",
                 fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W800,
+                fontWeight = FontWeight.Bold,
                 fontSize = 22.sp,
-                letterSpacing = (-0.45).sp,
+                letterSpacing = (-0.4).sp,
                 color = textColor,
             )
             Spacer(Modifier.width(4.dp))
@@ -473,7 +734,7 @@ internal fun ReplayMilestonesSection(
                     Text(
                         text = badge.category.cardTitle,
                         fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W600,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
                         letterSpacing = (-0.2).sp,
                         color = textColor,
@@ -484,8 +745,9 @@ internal fun ReplayMilestonesSection(
                     Text(
                         text = if (badge.unlocked) "Reached ${formatMilestoneDate(badge.reachedDate)}" else "In Progress",
                         fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W400,
+                        fontWeight = FontWeight.Medium,
                         fontSize = 13.sp,
+                        letterSpacing = (-0.1).sp,
                         color = subColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -548,17 +810,18 @@ internal fun MilestonesFullScreenDialog(
                 Text(
                     text = "Milestones",
                     fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W700,
+                    fontWeight = FontWeight.Bold,
                     fontSize = 34.sp,
-                    letterSpacing = (-0.8).sp,
+                    letterSpacing = (-0.6).sp,
                     color = Color.White,
                 )
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = periodSubtitle,
                     fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W400,
-                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 18.sp,
+                    letterSpacing = (-0.2).sp,
                     color = Color(0xFF8E8E93),
                 )
             }
@@ -589,8 +852,9 @@ internal fun MilestonesFullScreenDialog(
                         Text(
                             text = if (badge.unlocked) formatMilestoneDate(badge.reachedDate) else "In Progress",
                             fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W400,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 12.sp,
+                            letterSpacing = (-0.1).sp,
                             color = Color(0xFF8E8E93),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -600,7 +864,7 @@ internal fun MilestonesFullScreenDialog(
                         Text(
                             text = badge.category.shortLabel,
                             fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W600,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 14.5.sp,
                             letterSpacing = (-0.2).sp,
                             color = Color.White,
@@ -614,7 +878,20 @@ internal fun MilestonesFullScreenDialog(
     }
 }
 
-// ── Interactive 3D Liquid-Glass Inspection & Share Dialog ───────────────────
+// ── Interactive True-3D Crystal Inspection & Share Dialog ───────────────────
+
+private class CoinSpinState {
+    var yaw by mutableFloatStateOf(COIN_REST_YAW)
+    var pitch by mutableFloatStateOf(COIN_REST_PITCH)
+    var targetYaw = COIN_REST_YAW
+    var targetPitch = COIN_REST_PITCH
+    var velYaw = 0f
+    var velPitch = 0f
+    var dragging = false
+    var dragVelX = 0f
+    var dragVelY = 0f
+    var lastDragNs = 0L
+}
 
 @Composable
 internal fun MilestoneInspectDialog(
@@ -626,9 +903,33 @@ internal fun MilestoneInspectDialog(
     val scope = rememberCoroutineScope()
     val shareLayer = rememberGraphicsLayer()
 
-    var tiltX by remember(badge.id) { mutableFloatStateOf(0f) }
-    var tiltY by remember(badge.id) { mutableFloatStateOf(0f) }
+    val spin = remember(badge.id) { CoinSpinState() }
     var sharing by remember(badge.id) { mutableStateOf(false) }
+
+    // Smooth 60-120fps critically-damped spring loop for true 3D spin & return
+    LaunchedEffect(badge.id) {
+        var prevNs = withFrameNanos { it }
+        while (true) {
+            val nowNs = withFrameNanos { it }
+            val dt = ((nowNs - prevNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+            prevNs = nowNs
+
+            val active = spin.dragging ||
+                abs(spin.targetYaw - spin.yaw) > 0.02f ||
+                abs(spin.targetPitch - spin.pitch) > 0.02f ||
+                abs(spin.velYaw) > 0.05f ||
+                abs(spin.velPitch) > 0.05f
+
+            if (active) {
+                val k = if (spin.dragging) 220f else 32f
+                val d = if (spin.dragging) 24f else 8.2f
+                spin.velYaw += ((spin.targetYaw - spin.yaw) * k - spin.velYaw * d) * dt
+                spin.velPitch += ((spin.targetPitch - spin.pitch) * k - spin.velPitch * d) * dt
+                spin.yaw += spin.velYaw * dt
+                spin.pitch += spin.velPitch * dt
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -698,61 +999,84 @@ internal fun MilestoneInspectDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
+                    // Wide touch target so users can freely spin 360 deg without stretching
                     Box(
                         modifier = Modifier
-                            .size(252.dp)
+                            .size(304.dp)
                             .pointerInput(badge.id) {
                                 detectDragGestures(
+                                    onDragStart = {
+                                        spin.dragging = true
+                                        spin.dragVelX = 0f
+                                        spin.dragVelY = 0f
+                                        spin.lastDragNs = System.nanoTime()
+                                        spin.targetYaw = spin.yaw
+                                        spin.targetPitch = spin.pitch
+                                        spin.velYaw = 0f
+                                        spin.velPitch = 0f
+                                    },
                                     onDragEnd = {
-                                        tiltX = 0f
-                                        tiltY = 0f
+                                        spin.dragging = false
+                                        val flickBoost = (spin.dragVelX * 0.16f).coerceIn(-240f, 240f)
+                                        val projectedYaw = spin.yaw + flickBoost
+                                        val nearestTurn = round((projectedYaw - COIN_REST_YAW) / 360f) * 360f
+                                        spin.targetYaw = nearestTurn + COIN_REST_YAW
+                                        spin.targetPitch = COIN_REST_PITCH
+                                        spin.velYaw = (spin.dragVelX * 0.45f).coerceIn(-420f, 420f)
+                                        spin.velPitch = (spin.dragVelY * 0.30f).coerceIn(-220f, 220f)
                                     },
                                     onDragCancel = {
-                                        tiltX = 0f
-                                        tiltY = 0f
+                                        spin.dragging = false
+                                        val nearestTurn = round((spin.yaw - COIN_REST_YAW) / 360f) * 360f
+                                        spin.targetYaw = nearestTurn + COIN_REST_YAW
+                                        spin.targetPitch = COIN_REST_PITCH
                                     },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
-                                        tiltX = (tiltX + dragAmount.x / 180f).coerceIn(-1f, 1f)
-                                        tiltY = (tiltY + dragAmount.y / 180f).coerceIn(-1f, 1f)
+                                        val now = System.nanoTime()
+                                        val dt = ((now - spin.lastDragNs) / 1_000_000_000f).coerceAtLeast(0.004f)
+                                        spin.lastDragNs = now
+                                        val dYaw = dragAmount.x * 0.42f
+                                        val dPitch = -dragAmount.y * 0.34f
+                                        spin.targetYaw += dYaw
+                                        spin.targetPitch = (spin.targetPitch + dPitch).coerceIn(-56f, 56f)
+                                        spin.dragVelX = spin.dragVelX * 0.55f + (dYaw / dt) * 0.45f
+                                        spin.dragVelY = spin.dragVelY * 0.55f + (dPitch / dt) * 0.45f
                                     },
                                 )
-                            }
-                            .graphicsLayer {
-                                rotationX = -tiltY * 20f
-                                rotationY = tiltX * 22f
-                                cameraDistance = 14f * density
                             },
+                        contentAlignment = Alignment.Center,
                     ) {
                         LiquidGlassMedallion(
                             badge = badge,
-                            tiltX = tiltX,
-                            tiltY = tiltY,
+                            yawDeg = spin.yaw,
+                            pitchDeg = spin.pitch,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
 
-                    Spacer(Modifier.height(26.dp))
+                    Spacer(Modifier.height(22.dp))
 
                     Text(
-                        text = badge.fullTitle,
+                        text = badge.category.cardTitle,
                         fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W700,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 26.sp,
-                        letterSpacing = (-0.6).sp,
+                        letterSpacing = (-0.45).sp,
                         color = Color.White,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(5.dp))
                     Text(
                         text = if (badge.unlocked) {
-                            "Reached ${formatMilestoneDate(badge.reachedDate, includeYear = true)}"
+                            "Reached ${formatMilestoneDate(badge.reachedDate, includeYear = !periodSubtitle.any { it.isDigit() })}"
                         } else {
                             "In Progress"
                         },
                         fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W400,
-                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp,
+                        letterSpacing = (-0.2).sp,
                         color = Color(0xFF8E8E93),
                         textAlign = TextAlign.Center,
                     )
@@ -806,8 +1130,9 @@ internal fun MilestoneInspectDialog(
                     Text(
                         text = "Drag across glass to tilt & refract",
                         fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W400,
+                        fontWeight = FontWeight.Medium,
                         fontSize = 12.sp,
+                        letterSpacing = (-0.1).sp,
                         color = Color.White.copy(alpha = 0.34f),
                     )
                 }
@@ -871,59 +1196,28 @@ private fun MilestoneShareCard(
     periodSubtitle: String,
     modifier: Modifier = Modifier,
 ) {
+    val showYearInDate = remember(periodSubtitle) { periodSubtitle.none { it.isDigit() } }
+
     Column(
         modifier = modifier
             .background(Color.Black)
-            .padding(horizontal = 28.dp, vertical = 38.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 24.dp),
     ) {
-        Text(
-            text = "${periodSubtitle.uppercase(Locale.ROOT)} MILESTONE",
-            fontFamily = SFProDisplay,
-            fontWeight = FontWeight.W700,
-            fontSize = 12.sp,
-            letterSpacing = 1.6.sp,
-            color = Color.White.copy(alpha = 0.56f),
-        )
+        Spacer(Modifier.height(66.dp))
 
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            LiquidGlassMedallion(
-                badge = badge,
-                modifier = Modifier.size(276.dp),
-            )
-            Spacer(Modifier.height(28.dp))
-            Text(
-                text = badge.fullTitle,
-                fontFamily = ReplayHeavyFont,
-                fontWeight = FontWeight.W900,
-                fontSize = 30.sp,
-                letterSpacing = (-0.8).sp,
-                color = Color.White,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Reached ${formatMilestoneDate(badge.reachedDate, includeYear = true)}",
-                fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W500,
-                fontSize = 15.sp,
-                color = Color(0xFF8E8E93),
-            )
-        }
-
+        // Top bar: "Replay" on the left, Zen mark on the right (matching Apple Music Replay share card)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "ZEN REPLAY",
+                text = "Replay",
                 fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W700,
-                fontSize = 11.5.sp,
-                letterSpacing = 1.4.sp,
-                color = Color.White.copy(alpha = 0.54f),
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 23.sp,
+                letterSpacing = (-0.4).sp,
+                color = Color.White,
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -932,314 +1226,809 @@ private fun MilestoneShareCard(
                 Icon(
                     painter = painterResource(R.drawable.ic_logo),
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.82f),
-                    modifier = Modifier.size(width = 18.dp, height = 12.dp),
+                    tint = Color.White,
+                    modifier = Modifier.size(width = 24.dp, height = 16.dp),
                 )
                 Text(
                     text = "zen",
                     fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W800,
-                    fontSize = 16.sp,
-                    letterSpacing = (-0.4).sp,
-                    color = Color.White.copy(alpha = 0.86f),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 23.sp,
+                    letterSpacing = (-0.6).sp,
+                    color = Color.White,
                 )
             }
         }
+
+        Spacer(Modifier.height(40.dp))
+
+        // Left-aligned section title + year/period subtitle
+        Text(
+            text = "Milestones",
+            fontFamily = SFProDisplay,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 21.sp,
+            letterSpacing = (-0.35).sp,
+            color = Color.White,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = periodSubtitle,
+            fontFamily = SFProDisplay,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 21.sp,
+            letterSpacing = (-0.35).sp,
+            color = Color(0xFF8E8E93),
+        )
+
+        Spacer(Modifier.weight(1f))
+
+        // Centerpiece 3D Crystal Medallion + centered Apple Music typography
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            LiquidGlassMedallion(
+                badge = badge,
+                modifier = Modifier.size(312.dp),
+            )
+            Spacer(Modifier.height(26.dp))
+            Text(
+                text = badge.category.cardTitle,
+                fontFamily = SFProDisplay,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 27.sp,
+                letterSpacing = (-0.5).sp,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Reached ${formatMilestoneDate(badge.reachedDate, includeYear = showYearInDate)}",
+                fontFamily = SFProDisplay,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.5.sp,
+                letterSpacing = (-0.2).sp,
+                color = Color(0xFF8E8E93),
+                textAlign = TextAlign.Center,
+            )
+        }
+
+        Spacer(Modifier.height(86.dp))
     }
 }
 
-// ── Optical Liquid-Glass Medallion Renderer (Zero Neon Fog, Pure Glass) ─────
+// ── True 3D Analytical Crystal Coin Renderer (Zero Stretching, Full 360°) ──
+
+private fun withAlpha(argb: Int, alpha: Float): Int {
+    val a = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
+    return (a shl 24) or (argb and 0x00FFFFFF)
+}
 
 @Composable
 internal fun LiquidGlassMedallion(
     badge: MilestoneBadge,
     modifier: Modifier = Modifier,
-    tiltX: Float = 0f,
-    tiltY: Float = 0f,
+    yawDeg: Float = COIN_REST_YAW,
+    pitchDeg: Float = COIN_REST_PITCH,
 ) {
     val palette = badge.activePalette
     val label = badge.valueText
+    val backDateText = remember(badge.reachedDate) {
+        if (badge.unlocked) formatMilestoneDate(badge.reachedDate).uppercase(Locale.getDefault())
+        else "IN PROGRESS"
+    }
 
-    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
-        val diameterDp: Dp = if (maxWidth < maxHeight) maxWidth else maxHeight
-        val fontSp = remember(diameterDp, label.length) {
-            val scale = diameterDp.value / 200f
-            val base = when {
-                label.length >= 7 -> 23.5f
-                label.length >= 6 -> 26.5f
-                label.length >= 5 -> 30.0f
-                label.length >= 4 -> 34.5f
-                else -> 39.0f
-            }
-            (base * scale).sp
+    val fontResolver = LocalFontFamilyResolver.current
+    val resolvedTypefaceState = remember(fontResolver) {
+        runCatching { fontResolver.resolve(SFProDisplay, FontWeight.SemiBold) }.getOrNull()
+    }
+    val coinTypeface = (resolvedTypefaceState?.value as? Typeface) ?: Typeface.SANS_SERIF
+
+    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val textPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
         }
-        val textOffsetX = (diameterDp.value * (0.018f + tiltX * 0.011f)).dp
-        val textOffsetY = (diameterDp.value * (tiltY * 0.011f)).dp
+    }
+    val wallPath = remember { Path() }
+    val outerArcPath = remember { Path() }
+    val ringClipPath = remember {
+        Path().apply {
+            fillType = Path.FillType.EVEN_ODD
+            addCircle(0f, 0f, 374.5f, Path.Direction.CW)
+            addCircle(0f, 0f, 332f, Path.Direction.CW)
+        }
+    }
+    val faceClipPath = remember {
+        Path().apply { addCircle(0f, 0f, 334f, Path.Direction.CW) }
+    }
+    val capMatrix = remember { Matrix() }
+    val matrixVals = remember { FloatArray(9) }
 
-        // Layer 1: 3D Extruded Glass Wall + Dichroic Bevel Rim + Smoked Crystal Cavity + Suspended Etched Motif
-        Canvas(Modifier.fillMaxSize()) {
-            val dim = size.minDimension
-            val s = dim / 440f
-            val native = drawContext.canvas.nativeCanvas
-            val faceX = (228f + tiltX * 5f) * s
-            val faceY = (220f + tiltY * 5f) * s
-            val r = 182f * s
-            val wallX = faceX - (18f + tiltX * 14f) * s
-            val wallY = faceY + (1f - tiltY * 10f) * s
+    Canvas(modifier = modifier) {
+        val dim = size.minDimension
+        if (dim <= 1f) return@Canvas
 
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        // Local coordinate space: R = 374, H = 82, total span ~ 840
+        val scale = dim / 860f
+        val native = drawContext.canvas.nativeCanvas
 
-            // 1. 3D Thick Solid Glass Edge Wall
+        native.save()
+        native.translate(size.width * 0.5f, size.height * 0.5f)
+        native.scale(scale, scale)
+
+        // Exact 3x3 rotation matrix M = Rx(pitch) * Ry(yaw)
+        val yRad = yawDeg * (PI / 180.0)
+        val pRad = pitchDeg * (PI / 180.0)
+        val cy = cos(yRad).toFloat()
+        val sy = sin(yRad).toFloat()
+        val cp = cos(pRad).toFloat()
+        val sp = sin(pRad).toFloat()
+
+        val m00 = cy
+        val m01 = 0f
+        val m02 = sy
+        val m10 = sp * sy
+        val m11 = cp
+        val m12 = -sp * cy
+        val m20 = -cp * sy
+        val m21 = sp
+        val m22 = cp * cy
+
+        val rOuter = 374f
+        val halfH = 82f
+        val cfx = m02 * halfH
+        val cfy = m12 * halfH
+        val cbx = -cfx
+        val cby = -cfy
+        val frontVisible = m22 >= 0f
+
+        // 0. Subtle ambient OLED halo behind coin
+        paint.reset()
+        paint.isAntiAlias = true
+        paint.style = Paint.Style.FILL
+        paint.shader = RadialGradient(
+            0f, 0f, 430f,
+            intArrayOf(withAlpha(palette.haloColor, 0.16f), withAlpha(palette.haloColor, 0.05f), 0x00000000),
+            floatArrayOf(0f, 0.65f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        native.drawCircle(0f, 0f, 430f, paint)
+
+        // 1. ANALYTICAL 3D EXTRUDED CYLINDRICAL SIDE WALL
+        val mag = hypot(m20.toDouble(), m21.toDouble()).toFloat()
+        if (mag >= 0.004f) {
+            val phiMid = atan2(m21.toDouble(), m20.toDouble())
+            val phi1 = phiMid - PI * 0.5
+            val phi2 = phiMid + PI * 0.5
+            val nearX = if (frontVisible) cfx else cbx
+            val nearY = if (frontVisible) cfy else cby
+            val farX = if (frontVisible) cbx else cfx
+            val farY = if (frontVisible) cby else cfy
+
+            val segments = 36
+            wallPath.reset()
+            outerArcPath.reset()
+            var midOuterX = 0f
+            var midOuterY = 0f
+            var midInnerX = 0f
+            var midInnerY = 0f
+
+            for (i in 0..segments) {
+                val phi = phi1 + (phi2 - phi1) * (i.toDouble() / segments.toDouble())
+                val lx = (rOuter * cos(phi)).toFloat()
+                val ly = (rOuter * sin(phi)).toFloat()
+                val px = m00 * lx + m01 * ly
+                val py = m10 * lx + m11 * ly
+                val ox = farX + px
+                val oy = farY + py
+                if (i == 0) {
+                    wallPath.moveTo(ox, oy)
+                    outerArcPath.moveTo(ox, oy)
+                } else {
+                    wallPath.lineTo(ox, oy)
+                    outerArcPath.lineTo(ox, oy)
+                }
+                if (i == segments / 2) {
+                    midOuterX = ox
+                    midOuterY = oy
+                    midInnerX = nearX + px
+                    midInnerY = nearY + py
+                }
+            }
+            for (i in segments downTo 0) {
+                val phi = phi1 + (phi2 - phi1) * (i.toDouble() / segments.toDouble())
+                val lx = (rOuter * cos(phi)).toFloat()
+                val ly = (rOuter * sin(phi)).toFloat()
+                val px = m00 * lx + m01 * ly
+                val py = m10 * lx + m11 * ly
+                wallPath.lineTo(nearX + px, nearY + py)
+            }
+            wallPath.close()
+
+            native.save()
+            native.clipPath(wallPath)
+
+            // Base world-space studio gradient across full 360° perimeter
+            paint.shader = LinearGradient(
+                -382f, -370f, 378f, 370f,
+                palette.wallBase,
+                floatArrayOf(0.00f, 0.22f, 0.48f, 0.72f, 1.00f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawRect(-460f, -460f, 460f, 460f, paint)
+
+            // World-space studio light pockets (illuminates every wall angle consistently)
+            fun drawWallPocket(px: Float, py: Float, radius: Float, c0: Int, a0: Float, c1: Int, a1: Float) {
+                paint.shader = RadialGradient(
+                    px, py, radius,
+                    intArrayOf(withAlpha(c0, a0), withAlpha(c1, a1), 0x00000000),
+                    floatArrayOf(0f, 0.46f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                native.drawCircle(px, py, radius, paint)
+            }
+            // Top-left electric crown
+            drawWallPocket(-182f, -330f, 245f, palette.wallTopLeftHi, 0.96f, palette.wallTopLeftMid, 0.80f)
+            // Mid-left dark glass contrast recess (8:30-9:30)
+            drawWallPocket(-354f, -20f, 150f, palette.wallMidShadow, 0.84f, palette.wallMidShadow, 0.42f)
+            // Bottom-left luminous pearlescent caustic (7:00-8:00)
+            drawWallPocket(-307f, 215f, 190f, palette.wallBotLeftCore, 0.96f, palette.wallBotLeftMid, 0.82f)
+            // Bottom accent sweep
+            drawWallPocket(-52f, 370f, 200f, palette.wallBotAccent, 0.84f, palette.wallBotAccent, 0.40f)
+            // Bottom-right aqua/secondary glow
+            drawWallPocket(283f, 225f, 215f, palette.wallBotRightCore, 0.95f, palette.wallBotRightMid, 0.82f)
+            // Mid-right luminous pocket
+            drawWallPocket(353f, -55f, 175f, palette.wallMidRightCore, 0.92f, palette.wallMidRightMid, 0.68f)
+            // Top-right crisp white-tinted glint
+            drawWallPocket(223f, -285f, 185f, palette.wallTopRightCore, 0.92f, palette.wallTopRightMid, 0.64f)
+
+            // Dynamic cylindrical depth shading aligned along extrusion vector (far -> near)
+            if (hypot((midInnerX - midOuterX).toDouble(), (midInnerY - midOuterY).toDouble()) > 1.0) {
+                paint.shader = LinearGradient(
+                    midOuterX, midOuterY, midInnerX, midInnerY,
+                    intArrayOf(0x57FFFFFF, 0x100B0824, 0x6206041C, 0x38B48CFF, 0x5CFFFFFF),
+                    floatArrayOf(0.00f, 0.16f, 0.52f, 0.86f, 1.00f),
+                    Shader.TileMode.CLAMP,
+                )
+                native.drawRect(-460f, -460f, 460f, 460f, paint)
+            }
+            native.restore()
+
+            // Crisp specular rim along the far outer silhouette arc
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeWidth = 5.5f
+            paint.shader = LinearGradient(
+                -362f, 320f, 358f, -320f,
+                intArrayOf(
+                    withAlpha(palette.wallBotLeftCore, 0.86f),
+                    withAlpha(palette.wallMidRightMid, 0.60f),
+                    withAlpha(palette.wallTopLeftHi, 0.74f),
+                    withAlpha(palette.wallTopRightCore, 0.86f),
+                ),
+                floatArrayOf(0f, 0.30f, 0.62f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawPath(outerArcPath, paint)
+        }
+
+        // 2. PROJECT FRONT OR BACK CIRCULAR CAP VIA EXACT 3D AFFINE MATRIX
+        if (frontVisible) {
+            matrixVals[0] = m00; matrixVals[1] = m01; matrixVals[2] = cfx
+            matrixVals[3] = m10; matrixVals[4] = m11; matrixVals[5] = cfy
+            matrixVals[6] = 0f;  matrixVals[7] = 0f;  matrixVals[8] = 1f
+            capMatrix.setValues(matrixVals)
+
+            native.save()
+            native.concat(capMatrix)
+
+            val normYawDelta = ((((yawDeg - COIN_REST_YAW) + 180f) % 360f) + 360f) % 360f - 180f
+            val lightRot = normYawDelta * 0.48f - (pitchDeg - COIN_REST_PITCH) * 0.42f
+
+            // 2A. Base refractive bezel disc (overlaps wall by 0.5px to prevent hairline seams)
             paint.style = Paint.Style.FILL
             paint.shader = LinearGradient(
-                wallX - r, wallY - r, wallX + r * 0.2f, wallY + r,
-                palette.edgeColors, null, Shader.TileMode.CLAMP,
+                -320f, 320f, 320f, -320f,
+                palette.bezelBase,
+                floatArrayOf(0.00f, 0.22f, 0.48f, 0.74f, 1.00f),
+                Shader.TileMode.CLAMP,
             )
-            native.drawCircle(wallX, wallY, r, paint)
+            native.drawCircle(0f, 0f, 374.5f, paint)
+
+            // 2B. Hollow curved crystal bezel ring (EVEN_ODD clip = zero saveLayer cost)
+            native.save()
+            native.clipPath(ringClipPath)
+
+            // Dark translucent glass channel around the bezel
+            paint.style = Paint.Style.STROKE
+            paint.shader = null
+            paint.color = withAlpha(palette.bezelChannelDark, 0.72f)
+            paint.strokeWidth = 46f
+            native.drawCircle(0f, 0f, 353f, paint)
+
+            // Live studio light reflections gliding around the curved crystal bezel
+            native.save()
+            native.rotate(lightRot)
+            paint.strokeCap = Paint.Cap.ROUND
+
+            // Left chamfer deep core (10:00 -> 8:00)
+            paint.color = withAlpha(palette.bezelLeftCore, 0.88f)
+            paint.strokeWidth = 36f
+            native.drawArc(-353f, -353f, 353f, 353f, 143f, 74f, false, paint)
+
+            // Top cobalt/primary rim arc (10:30 -> 1:00)
+            paint.color = withAlpha(palette.bezelTopArc, 0.86f)
+            paint.strokeWidth = 34f
+            native.drawArc(-353f, -353f, 353f, 353f, -123f, 61f, false, paint)
+
+            // RIGHT-BOTTOM THICK CRYSTAL REFRACTION CRESCENT (3:30 -> 5:30)
+            paint.shader = LinearGradient(
+                350f, 55f, 145f, 330f,
+                palette.bezelRightCrescent,
+                floatArrayOf(0.00f, 0.18f, 0.52f, 0.82f, 1.00f),
+                Shader.TileMode.CLAMP,
+            )
+            paint.strokeWidth = 46f
+            native.drawArc(-353f, -353f, 353f, 353f, 8f, 60f, false, paint)
+
+            // Hot caustic ribbon inside the crescent
+            paint.shader = null
+            paint.color = withAlpha(palette.bezelRightRibbon, 0.90f)
+            paint.strokeWidth = 10f
+            native.drawArc(-346f, -346f, 346f, 346f, 14f, 49f, false, paint)
+
+            // Thin dark refractive valley separating inner tube from outer crystal lip
+            paint.color = withAlpha(palette.bezelPocketDark, 0.64f)
+            paint.strokeWidth = 8f
+            native.drawArc(-362f, -362f, 362f, 362f, 5f, 61f, false, paint)
+
+            // RIGHT-MID TUBULAR REFLECTION (2:00 -> 3:30)
+            paint.shader = LinearGradient(
+                325f, -165f, 355f, 70f,
+                palette.bezelRightMid,
+                floatArrayOf(0.00f, 0.30f, 0.65f, 1.00f),
+                Shader.TileMode.CLAMP,
+            )
+            paint.strokeWidth = 36f
+            native.drawArc(-353f, -353f, 353f, 353f, -28f, 39f, false, paint)
 
             paint.shader = null
-            paint.style = Paint.Style.STROKE
-            paint.color = 0x94000000.toInt()
-            paint.strokeWidth = 5f * s
-            native.drawCircle((wallX + faceX) * 0.5f, (wallY + faceY) * 0.5f, r - 2f * s, paint)
+            paint.color = withAlpha(palette.bezelRightMidRibbon, 0.78f)
+            paint.strokeWidth = 8f
+            native.drawArc(-348f, -348f, 348f, 348f, -20f, 25f, false, paint)
 
-            paint.color = 0x66FFFFFF
-            paint.strokeWidth = 1.6f * s
-            native.drawCircle(wallX, wallY, r - 0.8f * s, paint)
-
-            // 2. Curved Dichroic Liquid-Glass Outer Bevel Ring
-            val rimShader = SweepGradient(faceX, faceY, palette.rimColors, palette.rimStops)
-            val rimMatrix = Matrix().apply {
-                postRotate(-148f + tiltX * 38f + tiltY * 20f, faceX, faceY)
-            }
-            rimShader.setLocalMatrix(rimMatrix)
-
+            // Dark refractive glass pocket at 1:30 for crystal contrast
             paint.style = Paint.Style.FILL
-            paint.shader = rimShader
-            native.drawCircle(faceX, faceY, r, paint)
-
-            // Cylindrical glass bevel profile shading
             paint.shader = RadialGradient(
-                faceX, faceY, r,
-                intArrayOf(0xB8000000.toInt(), 0x4DFFFFFF, 0x10FFFFFF, 0x3DFFFFFF, 0xA3000000.toInt()),
-                floatArrayOf(0.84f, 0.88f, 0.93f, 0.97f, 1.00f),
+                298f, -180f, 44f,
+                intArrayOf(withAlpha(palette.bezelPocketDark, 0.92f), 0x00000000),
+                floatArrayOf(0.35f, 1f),
                 Shader.TileMode.CLAMP,
             )
-            native.drawCircle(faceX, faceY, r, paint)
+            native.drawCircle(298f, -180f, 44f, paint)
 
-            // 3. Smoked Crystal Inner Cavity
-            val dishR = r - 20f * s
-            val dishClip = Path().apply { addCircle(faceX, faceY, dishR, Path.Direction.CW) }
-            native.save()
-            native.clipPath(dishClip)
-
-            paint.shader = RadialGradient(
-                faceX - (22f - tiltX * 26f) * s,
-                faceY - (34f - tiltY * 26f) * s,
-                (dishR * 1.05f).coerceAtLeast(1f),
-                intArrayOf(palette.dishTint, 0xFF06070B.toInt(), 0xFF020204.toInt()),
-                floatArrayOf(0f, 0.58f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(faceX, faceY, dishR, paint)
-
-            // Subtle internal caustic pools
-            val c1x = faceX - dishR * 0.58f + tiltX * 24f * s
-            val c1y = faceY + dishR * 0.52f + tiltY * 18f * s
-            paint.shader = RadialGradient(
-                c1x, c1y, (dishR * 0.68f).coerceAtLeast(1f),
-                intArrayOf(palette.causticA, 0x00000000),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(faceX, faceY, dishR, paint)
-
-            val c2x = faceX + dishR * 0.58f - tiltX * 22f * s
-            val c2y = faceY - dishR * 0.44f - tiltY * 18f * s
-            paint.shader = RadialGradient(
-                c2x, c2y, (dishR * 0.64f).coerceAtLeast(1f),
-                intArrayOf(palette.causticB, 0x00000000),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            native.drawCircle(faceX, faceY, dishR, paint)
-
-            // Thin optical inner wall bounce
+            // TOP-RIGHT WHITE-TINTED SPECULAR BAND (12:30 -> 1:45)
             paint.style = Paint.Style.STROKE
-            paint.shader = rimShader
-            paint.alpha = if (badge.unlocked) 82 else 60
-            paint.strokeWidth = 6.2f * s
-            native.drawCircle(faceX, faceY, dishR - 3f * s, paint)
-            paint.alpha = 255
+            paint.shader = LinearGradient(
+                110f, -345f, 335f, -165f,
+                intArrayOf(
+                    withAlpha(palette.wallTopRightMid, 0f),
+                    withAlpha(palette.wallTopRightCore, 0.96f),
+                    0xFAFFFFFF.toInt(),
+                    withAlpha(palette.wallTopRightMid, 0f),
+                ),
+                floatArrayOf(0f, 0.38f, 0.65f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            paint.strokeWidth = 26f
+            native.drawArc(-354f, -354f, 354f, 354f, -67f, 38f, false, paint)
 
-            // 4. Precision Etched Motif Suspended Inside the Glass (Zero Neon Glow)
-            val strokeW = when (badge.motif) {
+            // BOTTOM-LEFT PEARL GLOW INSIDE BEZEL
+            paint.shader = null
+            paint.color = withAlpha(palette.bezelBotLeftGlow, 0.62f)
+            paint.strokeWidth = 26f
+            native.drawArc(-353f, -353f, 353f, 353f, 71f, 94f, false, paint)
+
+            native.restore() // end bezel lightRot
+            native.restore() // end ringClipPath
+
+            // 2C. DEEP OBSIDIAN GLASS FACE
+            paint.style = Paint.Style.FILL
+            paint.shader = null
+            paint.color = 0xFF04020A.toInt()
+            native.drawCircle(0f, 0f, 334f, paint)
+
+            native.save()
+            native.clipPath(faceClipPath)
+
+            // Upper-left dark oceanic teal/tinted glass sheen
+            paint.shader = RadialGradient(
+                -115f, -235f, 365f,
+                intArrayOf(withAlpha(palette.faceTopSheen, 0.96f), withAlpha(palette.faceTopSheenMid, 0.72f), 0x0004020B),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawCircle(0f, 0f, 334f, paint)
+
+            // Lower-left dark plum/tinted velvet glass sheen
+            paint.shader = RadialGradient(
+                -125f, 230f, 320f,
+                intArrayOf(withAlpha(palette.faceBotSheen, 0.95f), withAlpha(palette.faceBotSheen, 0.55f), 0x0005020C),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawCircle(0f, 0f, 334f, paint)
+
+            // Internal right-lower aqua/palette rim refraction bleed
+            paint.shader = RadialGradient(
+                290f, 155f, 205f,
+                intArrayOf(withAlpha(palette.faceRightBleed, 0.52f), withAlpha(palette.faceRightBleedMid, 0.42f), 0x0004020B),
+                floatArrayOf(0f, 0.40f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawCircle(0f, 0f, 334f, paint)
+
+            // Recessed inner-edge shadow vignette
+            paint.shader = RadialGradient(
+                0f, 0f, 334f,
+                intArrayOf(0x00020312, 0x00020312, 0x99020312.toInt()),
+                floatArrayOf(0f, 0.84f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawCircle(0f, 0f, 334f, paint)
+
+            // Soft internal ambient scatter behind glowing motif & numerals
+            paint.shader = RadialGradient(
+                0f, 0f, 250f,
+                intArrayOf(withAlpha(palette.starAmbient, 0.34f), withAlpha(palette.starAmbient, 0.14f), 0x00180438),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawCircle(0f, 0f, 334f, paint)
+
+            // 2D. EMBEDDED 3D NEON MOTIF & SCULPTED NUMERALS (recessed with true depth parallax)
+            val parX = -sy * 24f
+            val parY = sp * 24f
+            native.save()
+            native.translate(parX, parY)
+
+            val motifScale = 2.08f
+            val baseStroke = when (badge.motif) {
+                MilestoneMotif.STAR4 -> 7.4f
                 MilestoneMotif.DIAL_48, MilestoneMotif.DIAL_ALT_48, MilestoneMotif.DIAL_ALT_56,
                 MilestoneMotif.DIAL_DOUBLE, MilestoneMotif.DIAL_TRIPLE, MilestoneMotif.BURST16,
-                -> 3.5f * s
+                -> 5.2f
                 MilestoneMotif.WAVES4, MilestoneMotif.WAVES5, MilestoneMotif.RINGS3,
                 MilestoneMotif.RINGS4, MilestoneMotif.BURST10, MilestoneMotif.BURST12,
-                -> 4.4f * s
-                else -> 5.4f * s
+                -> 6.2f
+                else -> 7.0f
             }
+
+            paint.style = Paint.Style.STROKE
             paint.strokeCap = Paint.Cap.ROUND
             paint.strokeJoin = Paint.Join.ROUND
-
-            // Recessed shadow under motif
-            native.save()
-            native.translate(0f, 2.4f * s)
             paint.shader = null
-            paint.color = 0xB8000000.toInt()
-            paint.strokeWidth = strokeW + 1.4f * s
-            drawMilestoneMotif(native, badge.motif, faceX, faceY, s, paint)
+
+            // Wide atmospheric bloom + tight vivid neon bloom (100% GPU-fast, zero BlurMaskFilter glitches)
+            val bloomMul = if (badge.unlocked) 1f else 0.45f
+            paint.color = withAlpha(palette.motifBloomWide, 0.11f * bloomMul)
+            paint.strokeWidth = baseStroke * 4.6f
+            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
+
+            paint.color = withAlpha(palette.motifBloomWide, 0.20f * bloomMul)
+            paint.strokeWidth = baseStroke * 3.0f
+            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
+
+            paint.color = withAlpha(palette.motifBloomTight, 0.36f * bloomMul)
+            paint.strokeWidth = baseStroke * 1.85f
+            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
+
+            // Subtle extruded dark depth edge
+            native.save()
+            native.translate(-3.5f, 3f)
+            paint.color = withAlpha(palette.motifDepthEdge, 0.84f)
+            paint.strokeWidth = baseStroke * 1.24f
+            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
             native.restore()
 
-            // Frosted optical tinted etch
+            // Main molded neon motif body
             paint.shader = LinearGradient(
-                faceX - 80f * s, faceY - 110f * s, faceX + 80f * s, faceY + 110f * s,
-                palette.etchTop, palette.etchBot, Shader.TileMode.CLAMP,
-            )
-            paint.alpha = if (badge.unlocked) 230 else 194
-            paint.strokeWidth = strokeW
-            drawMilestoneMotif(native, badge.motif, faceX, faceY, s, paint)
-
-            // Micro glass edge catch-light on etched groove
-            native.save()
-            native.translate(-0.6f * s, -0.6f * s)
-            paint.shader = null
-            paint.color = 0x47FFFFFF
-            paint.strokeWidth = strokeW * 0.26f
-            drawMilestoneMotif(native, badge.motif, faceX, faceY, s, paint)
-            native.restore()
-
-            native.restore() // end dishClip
-        }
-
-        // Layer 2: Suspended SF Pro Typography Inside the Glass
-        Box(
-            modifier = Modifier.offset(x = textOffsetX, y = textOffsetY),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W600,
-                fontSize = fontSp,
-                letterSpacing = (-0.8).sp,
-                color = Color.Black.copy(alpha = 0.72f),
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.offset(y = (diameterDp.value * 0.008f).dp),
-            )
-            Text(
-                text = label,
-                style = TextStyle(
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W600,
-                    fontSize = fontSp,
-                    letterSpacing = (-0.8).sp,
-                    brush = Brush.verticalGradient(
-                        0.0f to palette.textTop,
-                        0.52f to palette.textBot,
-                        1.0f to palette.textEnd,
-                    ),
-                ),
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-
-        // Layer 3: Liquid-Glass Meniscus Dome Reflection & Wet-Glass Rim Catch-Lights (Over Text)
-        Canvas(Modifier.fillMaxSize()) {
-            val dim = size.minDimension
-            val s = dim / 440f
-            val native = drawContext.canvas.nativeCanvas
-            val faceX = (228f + tiltX * 5f) * s
-            val faceY = (220f + tiltY * 5f) * s
-            val r = 182f * s
-            val dishR = r - 20f * s
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-            val dishClip = Path().apply { addCircle(faceX, faceY, dishR, Path.Direction.CW) }
-            native.save()
-            native.clipPath(dishClip)
-
-            // Curved upper liquid meniscus reflection
-            val domeX = faceX - (18f - tiltX * 42f) * s
-            val domeY = faceY - (82f - tiltY * 36f) * s
-            paint.style = Paint.Style.FILL
-            paint.shader = LinearGradient(
-                domeX, domeY - 72f * s, domeX + 20f * s, domeY + 76f * s,
-                intArrayOf(0x38FFFFFF, 0x0FFFFFFF, 0x03FFFFFF, 0x00FFFFFF),
-                floatArrayOf(0.0f, 0.38f, 0.75f, 1.0f),
+                -240f, -260f, 240f, 260f,
+                palette.motifStroke,
+                floatArrayOf(0.00f, 0.32f, 0.64f, 1.00f),
                 Shader.TileMode.CLAMP,
             )
+            paint.strokeWidth = baseStroke
+            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
+
+            // Razor-thin luminous top-edge specular filament
             native.save()
-            native.rotate(-10f + tiltX * 8f, domeX, domeY)
-            native.drawOval(
-                domeX - dishR * 0.78f,
-                domeY - dishR * 0.44f,
-                domeX + dishR * 0.78f,
-                domeY + dishR * 0.44f,
-                paint,
+            native.translate(1.2f, -1.2f)
+            paint.shader = LinearGradient(
+                -220f, -210f, 210f, 210f,
+                palette.motifHi,
+                floatArrayOf(0.00f, 0.45f, 0.78f, 1.00f),
+                Shader.TileMode.CLAMP,
             )
+            paint.strokeWidth = baseStroke * 0.34f
+            drawMilestoneMotif(native, badge.motif, 0f, 0f, motifScale, paint)
             native.restore()
 
-            // Secondary bottom-right crystal bounce
-            val bx = faceX + (46f - tiltX * 34f) * s
-            val by = faceY + (114f - tiltY * 24f) * s
+            // Sculpted Numerals rotated in true 3D inside capMatrix
+            textPaint.typeface = coinTypeface
+            textPaint.letterSpacing = -0.02f
+            var fontSize = when {
+                label.length >= 7 -> 96f
+                label.length >= 6 -> 110f
+                label.length >= 5 -> 128f
+                label.length >= 4 -> 148f
+                else -> 168f
+            }
+            textPaint.textSize = fontSize
+            val measuredW = textPaint.measureText(label)
+            if (measuredW > 410f) {
+                fontSize *= (410f / measuredW)
+                textPaint.textSize = fontSize
+            }
+            val fm = textPaint.fontMetrics
+            val baselineY = -(fm.ascent + fm.descent) * 0.5f
+
+            // Multi-pass neon text bloom
+            textPaint.shader = null
+            textPaint.style = Paint.Style.STROKE
+            textPaint.strokeJoin = Paint.Join.ROUND
+            textPaint.color = withAlpha(palette.numGlowWide, 0.14f * bloomMul)
+            textPaint.strokeWidth = 26f
+            native.drawText(label, 0f, baselineY, textPaint)
+
+            textPaint.color = withAlpha(palette.numGlowTight, 0.28f * bloomMul)
+            textPaint.strokeWidth = 11f
+            native.drawText(label, 0f, baselineY, textPaint)
+
+            // Main sculpted diagonal-sheen fill
+            textPaint.style = Paint.Style.FILL
+            textPaint.shader = LinearGradient(
+                -150f, -45f, 150f, 45f,
+                palette.numFill,
+                floatArrayOf(0.00f, 0.36f, 0.64f, 0.86f, 1.00f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawText(label, 0f, baselineY, textPaint)
+
+            // Crisp luminous rim edge on numerals
+            textPaint.style = Paint.Style.STROKE
+            textPaint.strokeWidth = 1.8f
+            textPaint.shader = LinearGradient(
+                -135f, -70f, 135f, 65f,
+                palette.numRim,
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawText(label, 0f, baselineY, textPaint)
+
+            native.restore() // end innerArtwork parallax
+            native.restore() // end faceClipPath
+
+            // 2E. CRISP DOUBLE GLASS BEVEL SPECULAR RINGS
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.shader = LinearGradient(
+                -290f, 290f, 290f, -290f,
+                palette.innerRing,
+                floatArrayOf(0.00f, 0.22f, 0.48f, 0.72f, 0.88f, 1.00f),
+                Shader.TileMode.CLAMP,
+            )
+            paint.alpha = 115
+            paint.strokeWidth = 6.2f
+            native.drawCircle(0f, 0f, 334f, paint)
+            paint.alpha = 230
+            paint.strokeWidth = 2.6f
+            native.drawCircle(0f, 0f, 334f, paint)
+            paint.alpha = 255
+
+            // Razor-sharp OUTER chamfer specular arcs (glide with bezel light)
+            native.save()
+            native.rotate(lightRot)
+
+            // Bottom-left -> bottom -> bottom-right pearl-white chamfer glint
+            paint.shader = null
+            paint.color = withAlpha(palette.bezelBotLeftGlow, 0.42f)
+            paint.strokeWidth = 11f
+            native.drawArc(-371f, -371f, 371f, 371f, 63f, 101f, false, paint)
+
+            paint.shader = LinearGradient(
+                175f, 335f, -350f, 80f,
+                intArrayOf(
+                    withAlpha(palette.bezelBotLeftGlow, 0f),
+                    0xFAFFF4FF.toInt(),
+                    0xFAFFEAFF.toInt(),
+                    withAlpha(palette.bezelBotLeftGlow, 0.80f),
+                    0x007442EA,
+                ),
+                floatArrayOf(0f, 0.18f, 0.58f, 0.84f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            paint.strokeWidth = 4.8f
+            native.drawArc(-371f, -371f, 371f, 371f, 64f, 97f, false, paint)
+
+            paint.shader = null
+            paint.color = 0xF5FFFFFF.toInt()
+            paint.strokeWidth = 2.6f
+            native.drawArc(-371f, -371f, 371f, 371f, 67f, 66f, false, paint)
+
+            // Top-right white lip, right mid lip, bottom-right aqua lip, left-mid chamfer
+            paint.color = 0xEBFFFFFF.toInt()
+            paint.strokeWidth = 4.5f
+            native.drawArc(-371f, -371f, 371f, 371f, -66f, 33f, false, paint)
+
+            paint.color = withAlpha(palette.wallMidRightCore, 0.88f)
+            paint.strokeWidth = 5.0f
+            native.drawArc(-371f, -371f, 371f, 371f, -16f, 24f, false, paint)
+
+            paint.color = withAlpha(palette.bezelRightRibbon, 0.84f)
+            paint.strokeWidth = 4.5f
+            native.drawArc(-371f, -371f, 371f, 371f, 23f, 39f, false, paint)
+
+            paint.color = withAlpha(palette.innerRing[1], 0.72f)
+            paint.strokeWidth = 4.0f
+            native.drawArc(-371f, -371f, 371f, 371f, 162f, 29f, false, paint)
+
+            native.restore() // end outer specular lightRot
+            native.restore() // end capMatrix
+
+            // 3. UNCLIPPED UPPER-LEFT ANAMORPHIC LENS FLARE (tracks upper-left bezel in 3D!)
+            val flareAlpha = (((m22 - 0.35f) / 0.50f).coerceIn(0f, 1f)) * (if (badge.unlocked) 0.92f else 0.45f)
+            if (flareAlpha > 0.01f) {
+                val fx = cfx + m00 * (-268f) + m01 * (-206f)
+                val fy = cfy + m10 * (-268f) + m11 * (-206f)
+                native.save()
+                native.translate(fx, fy)
+                paint.style = Paint.Style.FILL
+                paint.shader = LinearGradient(
+                    -135f, 0f, 135f, 0f,
+                    intArrayOf(
+                        0x00000000,
+                        withAlpha(palette.flareMid, 0.48f * flareAlpha),
+                        withAlpha(palette.flareCore, 0.94f * flareAlpha),
+                        withAlpha(palette.flareMid, 0.42f * flareAlpha),
+                        0x00000000,
+                    ),
+                    floatArrayOf(0f, 0.28f, 0.50f, 0.74f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                // Soft outer horizontal streak
+                native.drawOval(-135f, -11f, 135f, 11f, paint)
+                // Razor-sharp inner anamorphic core streak
+                native.drawOval(-110f, -3.2f, 110f, 3.2f, paint)
+                // Bright optical pinpoint core
+                paint.shader = RadialGradient(
+                    -3f, 0f, 22f,
+                    intArrayOf(withAlpha(palette.flareCore, 0.52f * flareAlpha), 0x00000000),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                native.drawCircle(-3f, 0f, 22f, paint)
+                native.restore()
+            }
+        } else {
+            // BACK FACE CAP (revealed cleanly when spun past 90°; mirrored X so text reads right-side-up)
+            matrixVals[0] = -m00; matrixVals[1] = m01; matrixVals[2] = cbx
+            matrixVals[3] = -m10; matrixVals[4] = m11; matrixVals[5] = cby
+            matrixVals[6] = 0f;   matrixVals[7] = 0f;  matrixVals[8] = 1f
+            capMatrix.setValues(matrixVals)
+
+            native.save()
+            native.concat(capMatrix)
+
+            paint.style = Paint.Style.FILL
+            paint.shader = LinearGradient(
+                -320f, 320f, 320f, -320f,
+                palette.bezelBase,
+                floatArrayOf(0.00f, 0.22f, 0.48f, 0.74f, 1.00f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawCircle(0f, 0f, 374.5f, paint)
+
+            native.save()
+            native.clipPath(ringClipPath)
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.shader = null
+            paint.color = withAlpha(palette.bezelChannelDark, 0.74f)
+            paint.strokeWidth = 46f
+            native.drawCircle(0f, 0f, 353f, paint)
+
+            paint.color = withAlpha(palette.bezelTopArc, 0.78f)
+            paint.strokeWidth = 32f
+            native.drawArc(-353f, -353f, 353f, 353f, -142f, 84f, false, paint)
+
+            paint.shader = LinearGradient(
+                350f, 55f, 145f, 330f,
+                palette.bezelRightCrescent,
+                floatArrayOf(0.00f, 0.18f, 0.52f, 0.82f, 1.00f),
+                Shader.TileMode.CLAMP,
+            )
+            paint.strokeWidth = 42f
+            native.drawArc(-353f, -353f, 353f, 353f, 14f, 52f, false, paint)
+
+            paint.shader = null
+            paint.color = withAlpha(palette.bezelBotLeftGlow, 0.72f)
+            paint.strokeWidth = 28f
+            native.drawArc(-353f, -353f, 353f, 353f, 110f, 56f, false, paint)
+            native.restore()
+
+            // Dark frosted obsidian back cavity
+            paint.style = Paint.Style.FILL
+            paint.shader = null
+            paint.color = 0xFF04020A.toInt()
+            native.drawCircle(0f, 0f, 334f, paint)
+
+            native.save()
+            native.clipPath(faceClipPath)
             paint.shader = RadialGradient(
-                bx, by, (68f * s).coerceAtLeast(1f),
-                intArrayOf(0x24FFFFFF, 0x00FFFFFF),
+                -115f, -235f, 365f,
+                intArrayOf(withAlpha(palette.faceTopSheen, 0.86f), withAlpha(palette.faceTopSheenMid, 0.62f), 0x0004020B),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            native.drawCircle(0f, 0f, 334f, paint)
+
+            paint.shader = RadialGradient(
+                -125f, 230f, 320f,
+                intArrayOf(withAlpha(palette.faceBotSheen, 0.88f), 0x0005020C),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP,
             )
-            native.drawCircle(bx, by, 68f * s, paint)
+            native.drawCircle(0f, 0f, 334f, paint)
 
-            // Sharp frosted inner lip bevel
-            paint.shader = null
+            // Subtle etched back emblem ("ZEN" + reached date) with parallax
+            native.save()
+            native.translate(sy * 20f, sp * 20f)
             paint.style = Paint.Style.STROKE
-            paint.color = 0x42FFFFFF
-            paint.strokeWidth = 1.6f * s
-            native.drawCircle(faceX, faceY, dishR - 0.8f * s, paint)
+            paint.shader = null
+            paint.color = withAlpha(palette.backInk, 0.30f)
+            paint.strokeWidth = 4.2f
+            drawMilestoneMotif(native, badge.motif, 0f, 0f, 1.32f, paint)
 
+            textPaint.shader = null
+            textPaint.style = Paint.Style.FILL
+            textPaint.typeface = coinTypeface
+            textPaint.letterSpacing = 0.28f
+            textPaint.textSize = 44f
+            textPaint.color = withAlpha(palette.backInk, 0.56f)
+            val fmZen = textPaint.fontMetrics
+            native.drawText("ZEN", 0f, -(fmZen.ascent + fmZen.descent) * 0.5f, textPaint)
+
+            textPaint.letterSpacing = 0.14f
+            textPaint.textSize = 24f
+            textPaint.color = withAlpha(palette.backInk, 0.42f)
+            native.drawText(backDateText, 0f, 218f, textPaint)
             native.restore()
 
-            // Wet-glass outer specular rim streaks
+            native.restore() // end faceClipPath
+
+            // Back double crystal lip rings
             paint.style = Paint.Style.STROKE
-            paint.strokeCap = Paint.Cap.ROUND
-            val specR = r - 3.5f * s
-
             paint.shader = LinearGradient(
-                faceX - r, faceY - r, faceX + r * 0.4f, faceY - r * 0.4f,
-                intArrayOf(0x00FFFFFF, 0xEBFFFFFF.toInt(), 0xBFFFFFFF.toInt(), 0x00FFFFFF),
-                floatArrayOf(0f, 0.35f, 0.70f, 1f),
+                -290f, 290f, 290f, -290f,
+                palette.innerRing,
+                floatArrayOf(0.00f, 0.22f, 0.48f, 0.72f, 0.88f, 1.00f),
                 Shader.TileMode.CLAMP,
             )
-            paint.strokeWidth = 3.2f * s
-            native.drawArc(
-                faceX - specR, faceY - specR, faceX + specR, faceY + specR,
-                -144f + tiltX * 12f, 97f, false, paint,
-            )
+            paint.alpha = 215
+            paint.strokeWidth = 2.6f
+            native.drawCircle(0f, 0f, 334f, paint)
+            paint.alpha = 165
+            paint.strokeWidth = 3.5f
+            native.drawCircle(0f, 0f, 372f, paint)
+            paint.alpha = 255
 
-            paint.shader = LinearGradient(
-                faceX, faceY + r, faceX + r, faceY,
-                intArrayOf(0x00FFFFFF, 0xB8FFFFFF.toInt(), 0x00FFFFFF),
-                floatArrayOf(0f, 0.45f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            paint.strokeWidth = 2.6f * s
-            native.drawArc(
-                faceX - specR, faceY - specR, faceX + specR, faceY + specR,
-                25f - tiltX * 10f, 72f, false, paint,
-            )
-
-            // Outer glass hairline
-            paint.shader = null
-            paint.color = 0x38FFFFFF
-            paint.strokeWidth = 1.2f * s
-            native.drawCircle(faceX, faceY, r - 0.6f * s, paint)
+            native.restore() // end capMatrix
         }
+
+        native.restore() // end root center+scale
     }
 }
 
@@ -1252,7 +2041,7 @@ private fun drawMilestoneMotif(
     paint: Paint,
 ) {
     when (motif) {
-        MilestoneMotif.STAR4 -> drawConcaveStar(canvas, cx, cy, 4, 124f * s, 46f * s, paint)
+        MilestoneMotif.STAR4 -> drawAppleStar4(canvas, cx, cy, 128f * s, paint)
         MilestoneMotif.STAR6 -> drawConcaveStar(canvas, cx, cy, 6, 120f * s, 76f * s, paint)
         MilestoneMotif.STAR8 -> drawConcaveStar(canvas, cx, cy, 8, 122f * s, 86f * s, paint)
         MilestoneMotif.BURST10 -> drawSharpBurst(canvas, cx, cy, 10, 126f * s, 62f * s, 174f * s, 62f * s, s, paint)
@@ -1281,6 +2070,27 @@ private fun drawMilestoneMotif(
             44, 0.28f, paint,
         )
     }
+}
+
+private fun drawAppleStar4(
+    canvas: android.graphics.Canvas,
+    cx: Float,
+    cy: Float,
+    r: Float,
+    paint: Paint,
+) {
+    // Exact sharp concave 4-point star silhouette from milestone-badge-v3 (ctrl = 38/266, 48/266)
+    val qx = r * (38f / 266f)
+    val qy = r * (48f / 266f)
+    val path = Path().apply {
+        moveTo(cx, cy - r)
+        quadTo(cx + qx, cy - qy, cx + r, cy)
+        quadTo(cx + qx, cy + qy, cx, cy + r)
+        quadTo(cx - qx, cy + qy, cx - r, cy)
+        quadTo(cx - qx, cy - qy, cx, cy - r)
+        close()
+    }
+    canvas.drawPath(path, paint)
 }
 
 private fun drawConcaveStar(

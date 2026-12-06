@@ -2,6 +2,7 @@ package com.music.bitchord.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -53,6 +54,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 
 class UpdateFileProvider : FileProvider()
 
@@ -67,8 +69,8 @@ data class ReleaseUpdate(
 
 /**
  * Silently checks GitHub Releases (`Swayam-source/Zen`) in the background on every app launch.
- * Never permanently suppresses reminders when dismissed — reminds the user on every launch
- * until the latest release tag is actually installed.
+ * Matches the installed APK's SHA-256 against GitHub's release asset `digest` so sideloaded
+ * builds from GitHub Actions that are later uploaded to Releases never trigger a false update.
  */
 object AppUpdater {
     private const val PREFS = "zen_in_app_updater"
@@ -77,6 +79,57 @@ object AppUpdater {
     private fun pkgUpdateTime(context: Context): Long = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
     }.getOrDefault(0L)
+
+    /**
+     * Normalizes version/tag strings like "V1.5", "v1.5.0", "1.5-beta1" to canonical
+     * numeric form ("1.5") so case, leading v/V, and trailing ".0" never cause false mismatches.
+     */
+    private fun normalizeVersion(raw: String): String {
+        val trimmed = raw.trim().removePrefix("v").removePrefix("V").substringBefore("-").trim()
+        if (trimmed.isEmpty()) return ""
+        val parts = trimmed.split(".")
+        if (parts.all { it.toIntOrNull() != null }) {
+            val nums = parts.map { it.toInt() }.toMutableList()
+            while (nums.size > 1 && nums.last() == 0) nums.removeAt(nums.lastIndex)
+            return nums.joinToString(".")
+        }
+        return trimmed.lowercase()
+    }
+
+    /**
+     * Computes (and caches per installed APK file) the SHA-256 hex digest of the currently
+     * running APK from `applicationInfo.sourceDir`. Requires zero special permissions.
+     */
+    private fun installedApkInfo(
+        context: Context,
+        prefs: SharedPreferences,
+    ): Pair<String?, Long> = runCatching {
+        val apkFile = File(context.applicationInfo.sourceDir)
+        if (!apkFile.exists() || !apkFile.canRead()) return@runCatching null to 0L
+        val size = apkFile.length()
+        val fpKey = "${apkFile.absolutePath}:$size:${apkFile.lastModified()}"
+        val cachedKey = prefs.getString("apk_fp_key", null)
+        val cachedHash = prefs.getString("apk_fp_sha256", null)
+        if (cachedKey == fpKey && !cachedHash.isNullOrBlank()) {
+            return@runCatching cachedHash to size
+        }
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        apkFile.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        val hex = digest.digest().joinToString("") { "%02x".format(it) }
+        prefs.edit()
+            .putString("apk_fp_key", fpKey)
+            .putString("apk_fp_sha256", hex)
+            .apply()
+        hex to size
+    }.getOrDefault(null to 0L)
 
     suspend fun checkLatest(context: Context): ReleaseUpdate? = withContext(Dispatchers.IO) {
         runCatching {
@@ -89,7 +142,6 @@ object AppUpdater {
                     .remove("pending_base_time")
                     .apply()
             }
-            // Clear any legacy permanent dismissal so updates always remind on every launch.
             if (prefs.contains("dismissed_tag")) {
                 prefs.edit().remove("dismissed_tag").apply()
             }
@@ -109,34 +161,66 @@ object AppUpdater {
             if (tag.isEmpty()) return@withContext null
 
             val installedTag = prefs.getString("installed_tag", "").orEmpty()
-            val cleanTag = tag.removePrefix("v").removePrefix("V").trim()
-            val cleanCur = BuildConfig.VERSION_NAME
-                .removePrefix("v")
-                .removePrefix("V")
-                .substringBefore("-")
-                .trim()
+            val normTag = normalizeVersion(tag)
+            val normInstalledTag = normalizeVersion(installedTag)
+            val normCur = normalizeVersion(BuildConfig.VERSION_NAME)
 
-            if (tag.equals(installedTag, ignoreCase = true) || cleanTag.equals(cleanCur, ignoreCase = true)) {
+            if (
+                tag.equals(installedTag, ignoreCase = true) ||
+                (normTag.isNotEmpty() && normTag == normInstalledTag) ||
+                (normTag.isNotEmpty() && normTag == normCur)
+            ) {
                 return@withContext null
             }
 
+            val (installedSha256, installedSize) = installedApkInfo(context, prefs)
             val releaseUrl = json.optString("html_url")
                 .ifBlank { "https://github.com/$GITHUB_REPO/releases/latest" }
 
             var chosenUrl: String? = null
             var chosenSize = 0L
+            var chosenPriority = -1
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty().lowercase()
                 for (i in 0 until assets.length()) {
                     val a = assets.getJSONObject(i)
+                    val state = if (a.isNull("state")) "uploaded" else a.optString("state", "uploaded")
+                    if (state.equals("starter", ignoreCase = true)) continue
                     val name = a.optString("name").lowercase()
                     val url = a.optString("browser_download_url")
-                    if (name.endsWith(".apk") && url.isNotEmpty()) {
-                        if (chosenUrl == null || (abi.isNotEmpty() && name.contains(abi)) || name.contains("universal")) {
-                            chosenUrl = url
-                            chosenSize = a.optLong("size", 0L)
-                        }
+                    val assetSize = a.optLong("size", 0L)
+                    if (!name.endsWith(".apk") || url.isEmpty()) continue
+
+                    // Guard against JSONObject.optString returning literal "null" for JSON null
+                    val rawDigest = if (a.isNull("digest")) "" else a.optString("digest", "").trim()
+                    val assetSha256 = rawDigest
+                        .removePrefix("sha256:")
+                        .removePrefix("SHA256:")
+                        .trim()
+
+                    val matchesInstalledApk = when {
+                        assetSha256.length == 64 && !installedSha256.isNullOrBlank() ->
+                            assetSha256.equals(installedSha256, ignoreCase = true)
+                        assetSha256.isEmpty() && assetSize > 1_000_000L && installedSize == assetSize ->
+                            true
+                        else -> false
+                    }
+
+                    if (matchesInstalledApk) {
+                        prefs.edit().putString("installed_tag", tag).apply()
+                        return@withContext null
+                    }
+
+                    val priority = when {
+                        name.contains("universal") -> 3
+                        abi.isNotEmpty() && name.contains(abi) -> 2
+                        else -> 1
+                    }
+                    if (priority > chosenPriority) {
+                        chosenPriority = priority
+                        chosenUrl = url
+                        chosenSize = assetSize
                     }
                 }
             }
@@ -152,7 +236,7 @@ object AppUpdater {
         }.getOrNull()
     }
 
-    /** Kept for binary/source compatibility; reminders now stay active across launches. */
+    /** Kept for binary/source compatibility; reminders stay active across launches. */
     fun dismiss(context: Context, tag: String) {
         // Intentionally does not persist dismissal so the user is reminded on every launch.
     }
