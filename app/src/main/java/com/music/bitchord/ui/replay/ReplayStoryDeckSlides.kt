@@ -1832,30 +1832,47 @@ internal fun SongRevealCarouselSlide(
         }
     }
 
-    // Only TWO coarse state flips across the entire reveal (zero per-frame recomposition!)
-    var showMosaic by remember(staticSettled, replaySeed) { mutableStateOf(!staticSettled) }
-    var fgRevealed by remember(staticSettled, replaySeed) { mutableStateOf(staticSettled) }
+    // Coarse visibility + Animatable alpha/scale that snap INSTANTLY to 0f on reset so
+    // the song poster can NEVER flash for a frame before the mosaic animation starts!
+    var showMosaic by remember(staticSettled) { mutableStateOf(!staticSettled) }
+    var fgRevealed by remember(staticSettled) { mutableStateOf(staticSettled) }
+    var runId by remember(staticSettled) { mutableIntStateOf(0) }
+    val fgAlpha = remember(staticSettled) { Animatable(if (staticSettled) 1f else 0f) }
+    val fgScale = remember(staticSettled) { Animatable(if (staticSettled) 1f else 0.90f) }
 
+    // Arm mosaic cleanly when offscreen (isCurrent == false) or when entering / replaying.
+    // Because isCurrent tracks vertical page identity ONLY, horizontal left/right swipes
+    // across #1/#2/#3 NEVER reset or re-trigger the mosaic!
     LaunchedEffect(isCurrent, replaySeed, staticSettled) {
         if (staticSettled) {
             showMosaic = false
             fgRevealed = true
-        } else if (isCurrent) {
+            fgAlpha.snapTo(1f)
+            fgScale.snapTo(1f)
+        } else if (!isCurrent) {
+            // Re-arm silently while off-screen so re-entering vertically shows mosaic on frame 0
             showMosaic = true
             fgRevealed = false
+            fgAlpha.snapTo(0f)
+            fgScale.snapTo(0.90f)
+        } else {
+            fgAlpha.snapTo(0f)
+            fgScale.snapTo(0.90f)
+            fgRevealed = false
+            showMosaic = true
+            runId++
         }
     }
 
-    val fgAlpha by animateFloatAsState(
-        targetValue = if (fgRevealed) 1f else 0f,
-        animationSpec = tween(420, easing = FastOutSlowInEasing),
-        label = "songFgAlpha",
-    )
-    val fgScale by animateFloatAsState(
-        targetValue = if (fgRevealed) 1f else 0.90f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.82f),
-        label = "songFgScale",
-    )
+    LaunchedEffect(fgRevealed, staticSettled) {
+        if (staticSettled) {
+            fgAlpha.snapTo(1f)
+            fgScale.snapTo(1f)
+        } else if (fgRevealed) {
+            launch { fgAlpha.animateTo(1f, tween(480, easing = FastOutSlowInEasing)) }
+            launch { fgScale.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.82f)) }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -1872,7 +1889,7 @@ internal fun SongRevealCarouselSlide(
         if (showMosaic && !staticSettled) {
             SongMosaicRevealLayer(
                 active = isCurrent,
-                replaySeed = replaySeed,
+                runKey = runId,
                 winnerUrl = top3[safeIdx].song.thumbnailUrl,
                 tileUrls = mosaicArtUrls,
                 tilesWarmedRev = tilesWarmedRev,
@@ -1891,9 +1908,9 @@ internal fun SongRevealCarouselSlide(
                     bottom = if (staticSettled) 36.dp else 82.dp,
                 )
                 .graphicsLayer {
-                    alpha = fgAlpha
-                    scaleX = fgScale
-                    scaleY = fgScale
+                    alpha = fgAlpha.value
+                    scaleX = fgScale.value
+                    scaleY = fgScale.value
                 },
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1969,14 +1986,18 @@ internal fun SongRevealCarouselSlide(
 }
 
 /**
- * Isolated draw-only 4x7 smooth spotlight-wave mosaic reveal.
- * Runs purely inside GPU draw phase via [withFrameNanos] with continuous sinusoidal
- * envelopes — zero discrete stepping, zero parent recomposition, locked 120 FPS.
+ * Isolated draw-only 4x7 smooth spotlight-wave mosaic reveal (~2.68s total).
+ *
+ * Pacing:
+ *  - 0 .. 1,550 ms : Unhurried roving Gaussian spotlight sweeping across 8 tiles
+ *  - 1,550 .. 2,020 ms : Dramatic lock-on as the winner cover glides to center & zooms up
+ *  - 2,020 .. 2,200 ms : Hero hold beat
+ *  - 2,150 .. 2,680 ms : Silky cross-dissolve into the foreground Song poster
  */
 @Composable
 private fun SongMosaicRevealLayer(
     active: Boolean,
-    replaySeed: Int,
+    runKey: Int,
     winnerUrl: String?,
     tileUrls: List<String?>,
     tilesWarmedRev: Int,
@@ -1984,15 +2005,18 @@ private fun SongMosaicRevealLayer(
     onFinished: () -> Unit,
 ) {
     // Plain mutable float elapsed ms read ONLY inside Canvas draw lambda (draw-phase invalidation only!)
-    val elapsedState = remember(replaySeed) { mutableFloatStateOf(0f) }
-    val waypoints = remember(replaySeed) {
-        val rng = Random(replaySeed.toLong() * 31L + 7L)
+    val elapsedState = remember(runKey) { mutableFloatStateOf(0f) }
+    val waypoints = remember(runKey) {
+        val rng = Random(runKey.toLong() * 37L + 11L)
         val pool = (0 until 28).filter { it != 13 && it != 14 }.shuffled(rng)
-        pool.take(6)
+        pool.take(8)
     }
 
-    LaunchedEffect(active, replaySeed) {
-        if (!active) return@LaunchedEffect
+    LaunchedEffect(active, runKey) {
+        if (!active || runKey == 0) {
+            elapsedState.floatValue = 0f
+            return@LaunchedEffect
+        }
         elapsedState.floatValue = 0f
         var revealedSent = false
         val startNs = withFrameNanos { it }
@@ -2000,11 +2024,11 @@ private fun SongMosaicRevealLayer(
             val nowNs = withFrameNanos { it }
             val ms = (nowNs - startNs) / 1_000_000f
             elapsedState.floatValue = ms
-            if (!revealedSent && ms >= 960f) {
+            if (!revealedSent && ms >= 2_150f) {
                 revealedSent = true
                 onRevealForeground()
             }
-            if (ms >= 1_360f) {
+            if (ms >= 2_680f) {
                 onFinished()
                 break
             }
@@ -2021,29 +2045,31 @@ private fun SongMosaicRevealLayer(
         val ms = elapsedState.floatValue
         val cols = 4
         val rows = 7
-        val winnerIdx = 13 // Center row (row 3, col 1..2 — we center winner at exact screen center during pop)
+        val winnerIdx = 13
         val gap = 7.dp.toPx()
         val cellW = (size.width - gap * (cols - 1)) / cols
         val cellH = (size.height - gap * (rows - 1)) / rows
         val cornerR = CornerRadius(10.dp.toPx(), 10.dp.toPx())
 
-        // Overall opacity: silky fade out between 960ms and 1360ms
-        val globalOpacity = if (ms < 960f) {
+        // Overall opacity: full presence through 2,200ms, then silky fade out through 2,680ms
+        val globalOpacity = if (ms < 2_200f) {
             0.94f
         } else {
-            val fp = ((ms - 960f) / 400f).coerceIn(0f, 1f)
+            val fp = ((ms - 2_200f) / 480f).coerceIn(0f, 1f)
             0.94f * (1f - easeOutCubicLocal(fp))
         }
         if (globalOpacity <= 0.01f) return@Canvas
 
-        // Winner lock progress (780ms .. 1120ms)
-        val winP = easeOutCubicLocal(((ms - 780f) / 300f).coerceIn(0f, 1f))
-        // Smooth roving search cursor gliding continuously through 6 waypoints during 0..800ms
-        val searchU = (ms / 780f).coerceIn(0f, 1f)
+        // Winner lock progress (1,550ms .. 2,020ms, held until 2,200ms)
+        val winP = easeOutCubicLocal(((ms - 1_550f) / 470f).coerceIn(0f, 1f))
+        // Smooth roving search cursor gliding continuously through 8 waypoints during 0..1,550ms
+        val searchU = (ms / 1_550f).coerceIn(0f, 1f)
         val segFloat = searchU * (waypoints.size - 1).coerceAtLeast(1)
         val segA = segFloat.toInt().coerceIn(0, waypoints.lastIndex)
         val segB = (segA + 1).coerceIn(0, waypoints.lastIndex)
-        val segT = segFloat - segA
+        val segRawT = (segFloat - segA).coerceIn(0f, 1f)
+        // Cosine ease between waypoints so the spotlight glides organically instead of sharp zig-zags
+        val segT = (1f - cos(segRawT * PI.toFloat())) * 0.5f
         val wA = waypoints[segA]
         val wB = waypoints[segB]
         val spotCol = (wA % cols) + ((wB % cols) - (wA % cols)) * segT
@@ -2060,7 +2086,7 @@ private fun SongMosaicRevealLayer(
 
             if (dropShadow && sc > 1.05f) {
                 drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.52f * globalOpacity),
+                    color = Color.Black.copy(alpha = 0.54f * globalOpacity),
                     topLeft = Offset(left - 6.dp.toPx(), top + 8.dp.toPx()),
                     size = Size(dw + 12.dp.toPx(), dh + 12.dp.toPx()),
                     cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
@@ -2095,11 +2121,11 @@ private fun SongMosaicRevealLayer(
             val dCol = c - spotCol
             val dRow = r - spotRow
             val distSq = dCol * dCol + dRow * dRow
-            val spotBoost = exp(-distSq * 0.72f) * searchFade
-            val wave = 0.5f + 0.5f * sin(ms * 0.0065f - (c * 0.55f + r * 0.45f))
-            val baseAlpha = (0.34f + 0.16f * wave) * (1f - 0.45f * winP)
-            val alpha = (baseAlpha + 0.58f * spotBoost).coerceIn(0.14f, 1f)
-            val sc = 1.0f + 0.075f * spotBoost
+            val spotBoost = exp(-distSq * 0.68f) * searchFade
+            val wave = 0.5f + 0.5f * sin(ms * 0.0046f - (c * 0.55f + r * 0.45f))
+            val baseAlpha = (0.34f + 0.16f * wave) * (1f - 0.52f * winP)
+            val alpha = (baseAlpha + 0.60f * spotBoost).coerceIn(0.12f, 1f)
+            val sc = 1.0f + 0.08f * spotBoost
 
             drawTileAt(i, cx, cy, sc, alpha, tileUrls.getOrNull(i), dropShadow = false)
         }
@@ -2112,7 +2138,7 @@ private fun SongMosaicRevealLayer(
         val cx = startCx + (size.width * 0.5f - startCx) * winP
         val cy = startCy + (size.height * 0.44f - startCy) * winP
         val wAlpha = 0.46f + 0.54f * winP
-        val wScale = 1.0f + 0.62f * winP
+        val wScale = 1.0f + 0.68f * winP
         drawTileAt(winnerIdx, cx, cy, wScale, wAlpha, winnerUrl, dropShadow = true)
     }
 }
@@ -2130,7 +2156,7 @@ private fun SongPosterPane(
 
     LaunchedEffect(entry.song.videoId) {
         if (!AppSettings.syncedLyrics.value) return@LaunchedEffect
-        if (!forShare) delay(1_350L)
+        if (!forShare) delay(2_600L)
         val fetched = withContext(Dispatchers.IO) {
             withTimeoutOrNull(4_500L) {
                 runCatching {

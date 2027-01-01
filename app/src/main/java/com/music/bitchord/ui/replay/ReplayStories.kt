@@ -563,7 +563,7 @@ fun ReplayStories(
         previewOverride = null
         val hideMs = when (slides[currentIdx]) {
             DeckSlide.ListeningTime -> 880L
-            DeckSlide.SongRevealCarousel -> 1_360L
+            DeckSlide.SongRevealCarousel -> 2_250L
             DeckSlide.TopSongsList -> 520L
             DeckSlide.AlbumRevealCarousel -> 620L
             DeckSlide.TopAlbumsList -> 560L
@@ -773,7 +773,7 @@ fun ReplayStories(
                     summary = summary,
                     labels = labels,
                     activeIndex = activeSongIdx,
-                    isCurrent = isCurrent && !pagerState.isScrollInProgress,
+                    isCurrent = isCurrent,
                     replaySeed = replaySeed,
                     onActiveIndexChange = { activeSongIdx = it },
                     onTapCover = { song -> previewOverride = song to song.thumbnailUrl },
