@@ -337,7 +337,11 @@ object ListeningStats {
     suspend fun summary(period: ReplayPeriod, year: Int? = null): ReplaySummary = withContext(Dispatchers.IO) {
         flushAndAwait()
         val today = LocalDate.now()
-        val targetYear = if (period == ReplayPeriod.THIS_YEAR) (year ?: today.year) else null
+        val targetYear = when {
+            period == ReplayPeriod.ALL_TIME && year != null -> year
+            period == ReplayPeriod.THIS_YEAR -> year ?: today.year
+            else -> null
+        }
         val facts = ArtistFacts.revision.value
         cached?.takeIf {
             it.period == period && it.year == targetYear && it.version == version && it.facts == facts && it.day == today
@@ -441,7 +445,11 @@ object ListeningStats {
     ): MilestoneTimeline = withContext(Dispatchers.IO) {
         flushAndAwait()
         val today = LocalDate.now()
-        val targetYear = if (period == ReplayPeriod.THIS_YEAR) (year ?: today.year) else null
+        val targetYear = when {
+            period == ReplayPeriod.ALL_TIME && year != null -> year
+            period == ReplayPeriod.THIS_YEAR -> year ?: today.year
+            else -> null
+        }
         val range = if (period.needsDayFilter()) period.range(today) else null
         val targetMonths = when {
             range != null -> allMonths().filter { month ->
@@ -1356,7 +1364,7 @@ data class ReplaySummary(
     val distinctAlbums: Int,
     /** The earliest month with anything in it, `YYYY-MM`. */
     val since: String?,
-    /** Selected archive calendar year when viewing [ReplayPeriod.THIS_YEAR]. */
+    /** Selected archive calendar year when viewing [ReplayPeriod.ALL_TIME] or [ReplayPeriod.THIS_YEAR]. */
     val year: Int? = null,
 ) {
     val minutes: Long get() = totalMs / 60_000

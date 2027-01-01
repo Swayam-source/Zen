@@ -68,11 +68,8 @@ fun rememberReplayState(active: Boolean, pageOpen: Boolean): Pair<ReplayState, (
         }
     }
     val period = if (pageOpen) picked else ReplayPeriod.ALL_TIME
-    val effectiveYear = if (pageOpen && period == ReplayPeriod.THIS_YEAR) {
-        selectedYear ?: LocalDate.now().year
-    } else {
-        null
-    }
+    // Year-wise archive selection lives exclusively under Lifetime (All Time).
+    val effectiveYear = if (pageOpen && period == ReplayPeriod.ALL_TIME) selectedYear else null
     var summary by remember { mutableStateOf<ReplaySummary?>(null) }
     var loading by remember { mutableStateOf(true) }
     var memberSince by remember { mutableStateOf<String?>(null) }
@@ -104,19 +101,12 @@ fun rememberReplayState(active: Boolean, pageOpen: Boolean): Pair<ReplayState, (
     }
     val shown = summary?.takeIf { pageOpen || (it.period == period && it.year == effectiveYear) }
     val onSelectYear: (Int?) -> Unit = { yr ->
-        if (yr == null) {
-            selectedYear = null
-            picked = ReplayPeriod.ALL_TIME
-        } else {
-            selectedYear = yr
-            picked = ReplayPeriod.THIS_YEAR
-        }
+        selectedYear = yr
+        picked = ReplayPeriod.ALL_TIME
     }
     val onSelectPeriod: (ReplayPeriod) -> Unit = { next ->
         picked = next
-        if (next == ReplayPeriod.THIS_YEAR) {
-            if (selectedYear == null) selectedYear = LocalDate.now().year
-        } else {
+        if (next != ReplayPeriod.ALL_TIME) {
             selectedYear = null
         }
     }
@@ -234,7 +224,7 @@ fun ReplaySummary.localizedLabel(context: Context): String = when (period) {
         .format(LocalDate.now())
         .replaceFirstChar { it.titlecase(Locale.getDefault()) }
     ReplayPeriod.THIS_YEAR -> (year ?: LocalDate.now().year).toString()
-    ReplayPeriod.ALL_TIME -> context.getString(R.string.all_time)
+    ReplayPeriod.ALL_TIME -> year?.toString() ?: context.getString(R.string.all_time)
 }
 
 /**

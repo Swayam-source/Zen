@@ -128,11 +128,16 @@ fun ReplayScreen(
     var showAllMilestones by rememberSaveable { mutableStateOf(false) }
     var inspectedMilestoneId by rememberSaveable { mutableStateOf<String?>(null) }
     val milestones = rememberMilestones(summary)
-    // Silently warm release-year cache so Listening Age is ready inside Play your Replay.
+    // Silently warm release-year cache, opening audio tracks, and mosaic tiles before Play your Replay.
     LaunchedEffect(summary?.songs) {
         if (summary != null && !summary.isEmpty) {
             TrackReleaseYears.ensureInit(context)
             TrackReleaseYears.noticeAll(summary.songs.take(25).map { it.song })
+            ReplayAudioPrefetcher.warmSongs(
+                songs = summary.songs.take(6).map { it.song },
+                initialDelayMs = 0L,
+            )
+            MosaicTileCache.warm(context, summary)
         }
     }
 
@@ -292,6 +297,7 @@ fun ReplayScreen(
 private fun Heading(state: ReplayState, onPeriodChange: (ReplayPeriod) -> Unit, dark: Boolean) {
     val context = LocalContext.current
     val textColor = if (dark) Color.White else Color.Black
+    val subtitleText = state.summary?.localizedLabel(context) ?: state.period.localizedChip(context)
     Column(Modifier.padding(horizontal = PAGE_GUTTER + 4.dp)) {
         Spacer(Modifier.height(48.dp))
         Text(
@@ -300,22 +306,19 @@ private fun Heading(state: ReplayState, onPeriodChange: (ReplayPeriod) -> Unit, 
             fontWeight = FontWeight.W800,
             color = textColor,
         )
-        Spacer(Modifier.height(2.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = state.summary?.localizedLabel(context) ?: state.period.localizedChip(context),
-                style = MaterialTheme.typography.titleMedium,
-                color = textColor.copy(alpha = 0.6f),
-            )
-            YearArchiveDropdown(
-                period = state.period,
+        if (state.period == ReplayPeriod.ALL_TIME) {
+            AllTimeYearDropdown(
+                label = subtitleText,
                 selectedYear = state.selectedYear,
                 availableYears = state.availableYears,
                 dark = dark,
                 onSelectYear = state.onSelectYear,
+            )
+        } else {
+            Text(
+                text = subtitleText,
+                style = MaterialTheme.typography.titleMedium,
+                color = textColor.copy(alpha = 0.6f),
             )
         }
         Spacer(Modifier.height(14.dp))
@@ -324,9 +327,12 @@ private fun Heading(state: ReplayState, onPeriodChange: (ReplayPeriod) -> Unit, 
     }
 }
 
+/**
+ * Clean inline subtitle dropdown shown ONLY on the Lifetime (All time) tab — no floating pill.
+ */
 @Composable
-private fun YearArchiveDropdown(
-    period: ReplayPeriod,
+private fun AllTimeYearDropdown(
+    label: String,
     selectedYear: Int?,
     availableYears: List<Int>,
     dark: Boolean,
@@ -334,38 +340,29 @@ private fun YearArchiveDropdown(
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val textColor = if (dark) Color.White else Color.Black
-    val pillBg = if (dark) Color(0xFF1D1C26) else Color.Black.copy(alpha = 0.08f)
     val menuBg = if (dark) Color(0xFF171620) else Color.White
-    val activeLabel = when {
-        period == ReplayPeriod.THIS_YEAR && selectedYear != null -> selectedYear.toString()
-        period == ReplayPeriod.ALL_TIME -> "By year"
-        else -> "Years"
-    }
 
     Box {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(pillBg)
-                .border(1.dp, textColor.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .clickable { expanded = true }
-                .padding(start = 11.dp, end = 7.dp, top = 4.dp, bottom = 4.dp),
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
-                text = activeLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.W700,
-                color = textColor.copy(alpha = 0.90f),
+                text = label,
+                style = MaterialTheme.typography.titleMedium,
+                color = textColor.copy(alpha = 0.72f),
                 maxLines = 1,
             )
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowUp,
                 contentDescription = "Choose year",
-                tint = textColor.copy(alpha = 0.72f),
+                tint = textColor.copy(alpha = 0.56f),
                 modifier = Modifier
-                    .size(16.dp)
+                    .size(18.dp)
                     .graphicsLayer { rotationZ = if (expanded) 0f else 180f },
             )
         }
@@ -378,7 +375,7 @@ private fun YearArchiveDropdown(
                 onDismissRequest = { expanded = false },
                 modifier = Modifier.background(menuBg),
             ) {
-                val isAllTime = period == ReplayPeriod.ALL_TIME
+                val isAllTime = selectedYear == null
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -403,7 +400,7 @@ private fun YearArchiveDropdown(
                     },
                 )
                 availableYears.forEach { yr ->
-                    val isSelectedYear = period == ReplayPeriod.THIS_YEAR && selectedYear == yr
+                    val isSelectedYear = selectedYear == yr
                     DropdownMenuItem(
                         text = {
                             Text(

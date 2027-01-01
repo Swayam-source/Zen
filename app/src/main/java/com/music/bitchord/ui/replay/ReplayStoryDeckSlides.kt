@@ -1,5 +1,13 @@
 package com.music.bitchord.ui.replay
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint as AndroidPaint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -57,6 +65,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,10 +78,12 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -90,6 +101,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -104,6 +117,7 @@ import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ListeningAgeProfile
+import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.data.stats.RankedSong
 import com.music.bitchord.data.stats.ReplayPeriod
 import com.music.bitchord.data.stats.ReplaySummary
@@ -112,16 +126,20 @@ import com.music.bitchord.ui.player.MeshPalette
 import com.music.bitchord.ui.replay.year.ReplayYear
 import com.music.bitchord.ui.theme.SFProDisplay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle as JavaTextStyle
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -205,6 +223,110 @@ internal object ReplayShareSelection {
     }
 }
 
+/**
+ * Pre-decodes and pre-rounds up to 8 tiny 160px mosaic cover bitmaps ONCE off the main
+ * thread so the 5x9 Song Search mosaic renders in a single GPU Canvas at locked 120 FPS.
+ */
+internal object MosaicTileCache {
+    private val cache = ConcurrentHashMap<String, ImageBitmap>()
+
+    fun get(url: String?): ImageBitmap? = url?.let { cache[it] }
+
+    suspend fun warm(context: Context, summary: ReplaySummary) {
+        val urls = summary.songs.take(8).mapNotNull { it.song.thumbnailUrl }.distinct()
+        withContext(Dispatchers.IO) {
+            urls.forEach { url ->
+                if (cache.containsKey(url)) return@forEach
+                val bmp = loadBitmap(context, url) ?: return@forEach
+                val rounded = makeRoundedTile(bmp, 128, 16f)
+                cache[url] = rounded.asImageBitmap()
+            }
+        }
+    }
+
+    private fun makeRoundedTile(src: Bitmap, sizePx: Int, radiusPx: Float): Bitmap {
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = AndroidCanvas(out)
+        val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
+        val dst = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
+        canvas.drawRoundRect(dst, radiusPx, radiusPx, paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        val side = minOf(src.width, src.height)
+        val left = (src.width - side) / 2
+        val top = (src.height - side) / 2
+        val srcRect = Rect(left, top, left + side, top + side)
+        canvas.drawBitmap(src, srcRect, dst, paint)
+        return out
+    }
+}
+
+/**
+ * Selects [count] songs with distinct album artworks for showcase stacks (Welcome & Time Cloud).
+ * Prioritizes unique lead artists + unique artwork from Top 5 first; if Top 5 is mostly one
+ * artist, still selects distinct album covers from Top 5 before expanding to Top 15.
+ */
+internal fun pickDiverseSongs(summary: ReplaySummary, count: Int): List<Song> {
+    val allSongs = summary.songs.take(20).map { it.song }
+    if (allSongs.isEmpty()) return emptyList()
+    val top5 = allSongs.take(5)
+    val rest = allSongs.drop(5)
+
+    val picked = ArrayList<Song>(count)
+    val usedArt = HashSet<String>()
+    val usedArtist = HashSet<String>()
+
+    fun artOf(s: Song): String = s.thumbnailUrl?.trim().orEmpty()
+    fun leadOf(s: Song): String =
+        (ListeningStats.primaryArtist(s.artist) ?: s.artist).trim().lowercase(Locale.ROOT)
+
+    // Pass 1: distinct artist + distinct artwork within Top 5
+    for (s in top5) {
+        if (picked.size >= count) break
+        val art = artOf(s)
+        val lead = leadOf(s)
+        if (art.isNotEmpty() && art !in usedArt && lead !in usedArtist) {
+            picked += s
+            usedArt += art
+            usedArtist += lead
+        }
+    }
+    // Pass 2: distinct artwork within Top 5 (covers the case where Top 5 are mostly/all 1 artist)
+    for (s in top5) {
+        if (picked.size >= count) break
+        val art = artOf(s)
+        if (s !in picked && art.isNotEmpty() && art !in usedArt) {
+            picked += s
+            usedArt += art
+        }
+    }
+    // Pass 3: distinct artist + distinct artwork beyond Top 5 if Top 5 had < 3 distinct covers
+    for (s in rest) {
+        if (picked.size >= count) break
+        val art = artOf(s)
+        val lead = leadOf(s)
+        if (s !in picked && art.isNotEmpty() && art !in usedArt && lead !in usedArtist) {
+            picked += s
+            usedArt += art
+            usedArtist += lead
+        }
+    }
+    // Pass 4: any distinct artwork beyond Top 5
+    for (s in rest) {
+        if (picked.size >= count) break
+        val art = artOf(s)
+        if (s !in picked && art.isNotEmpty() && art !in usedArt) {
+            picked += s
+            usedArt += art
+        }
+    }
+    // Pass 5: final fallback if total unique artworks in history < count
+    for (s in allSongs) {
+        if (picked.size >= count) break
+        if (s !in picked) picked += s
+    }
+    return picked
+}
+
 internal data class PeriodLabels(
     val stripYearTag: String,
     val stripReplayWord: String,
@@ -263,18 +385,37 @@ internal fun periodLabelsFor(summary: ReplaySummary, localizedLabel: String): Pe
                 daysInPeriod = days,
             )
         }
-        ReplayPeriod.ALL_TIME -> PeriodLabels(
-            stripYearTag = today.year.toString(),
-            stripReplayWord = "REPLAY",
-            stripLabel = "ALL-TIME REPLAY",
-            badgeLabel = "All Time",
-            editionLabel = "ALL-TIME EDITION",
-            eyebrowLabel = "ALL TIME",
-            posterHeading = "All Time",
-            sheetLabel = "All Time",
-            welcomeTitleTop = "All-Time",
-            daysInPeriod = 30,
-        )
+        ReplayPeriod.ALL_TIME -> {
+            val archiveYear = summary.year
+            if (archiveYear != null) {
+                val days = if (archiveYear == today.year) today.dayOfYear.coerceAtLeast(1) else 365
+                PeriodLabels(
+                    stripYearTag = archiveYear.toString(),
+                    stripReplayWord = "REPLAY",
+                    stripLabel = "$archiveYear REPLAY",
+                    badgeLabel = archiveYear.toString(),
+                    editionLabel = "$archiveYear EDITION",
+                    eyebrowLabel = archiveYear.toString(),
+                    posterHeading = archiveYear.toString(),
+                    sheetLabel = archiveYear.toString(),
+                    welcomeTitleTop = archiveYear.toString(),
+                    daysInPeriod = days,
+                )
+            } else {
+                PeriodLabels(
+                    stripYearTag = today.year.toString(),
+                    stripReplayWord = "REPLAY",
+                    stripLabel = "ALL-TIME REPLAY",
+                    badgeLabel = "All Time",
+                    editionLabel = "ALL-TIME EDITION",
+                    eyebrowLabel = "ALL TIME",
+                    posterHeading = "All Time",
+                    sheetLabel = "All Time",
+                    welcomeTitleTop = "All-Time",
+                    daysInPeriod = 30,
+                )
+            }
+        }
     }
 }
 
@@ -357,6 +498,12 @@ internal fun minsNumberOnly(ms: Long): String {
     val mins = (ms / 60_000L).coerceAtLeast(if (ms > 0L) 1L else 0L)
     return grouped(mins)
 }
+
+internal fun formatShortDay(context: Context, iso: String): String = runCatching {
+    LocalDate.parse(iso).format(
+        DateTimeFormatter.ofPattern("d MMM", context.resources.configuration.locales[0]),
+    )
+}.getOrDefault(iso)
 
 internal fun resolvedGenresFor(summary: ReplaySummary): List<ReplayRow> {
     val direct = summary.genreRows(5)
@@ -547,7 +694,7 @@ private fun easeOutCubicLocal(x: Float): Float {
 
 
 // ═══════════════════════════════════════════════════════════════════════════
-// SLIDE 0: WELCOME — DEEP TWILIGHT INDIGO-PLUM & WARM ROSE HORIZON
+// SLIDE 0: WELCOME — DEEP TWILIGHT INDIGO-PLUM & DIVERSE COVER TRIO
 // ═══════════════════════════════════════════════════════════════════════════
 
 private data class DriftMote(val x0: Float, val y0: Float, val vx: Float, val vy: Float, val r: Float, val a: Float)
@@ -560,7 +707,8 @@ internal fun WelcomeSlide(
     onSelectSong: (Song) -> Unit,
     onContinue: () -> Unit,
 ) {
-    val top3 = remember(summary) { summary.songs.take(3).map { it.song } }
+    // Picks 3 distinct covers (and distinct artists where available) from Top 5+
+    val top3 = remember(summary) { pickDiverseSongs(summary, 3) }
     var order by remember(summary) { mutableStateOf(listOf(0, 1, 2)) }
     val motes = remember {
         val rng = Random(42)
@@ -808,6 +956,7 @@ internal fun ListeningTimeSlide(
     forShare: Boolean = false,
 ) {
     val context = LocalContext.current
+    val cloudSongs = remember(summary) { pickDiverseSongs(summary, 3) }
     var unitMode by remember(summary) { mutableIntStateOf(0) }
     val totalMins = (summary.totalMs / 60_000L).coerceAtLeast(0L)
     val totalHours = summary.totalMs / 3_600_000.0
@@ -868,7 +1017,7 @@ internal fun ListeningTimeSlide(
 
     val peakDayText = remember(summary) {
         val d = summary.busiestDay
-        if (d != null) formatDay(context, d) else labels.badgeLabel
+        if (d != null) formatShortDay(context, d) else labels.badgeLabel
     }
     val peakDayMins = (summary.busiestDayMs / 60_000L).coerceAtLeast(0L)
 
@@ -989,11 +1138,11 @@ internal fun ListeningTimeSlide(
                     .weight(1f),
             ) {
                 val floatY = if (forShare) 0f else sin(wavePhase * 4f * PI.toFloat())
-                val s0 = summary.songs.getOrNull(0)?.song
-                val s1 = summary.songs.getOrNull(1)?.song
+                val s0 = cloudSongs.getOrNull(0)
+                val s1 = cloudSongs.getOrNull(1)
+                val s2 = cloudSongs.getOrNull(2)
                 val a2 = summary.artists.getOrNull(1)
                 val a3 = summary.artists.getOrNull(2)
-                val s4 = summary.songs.getOrNull(2)?.song ?: summary.songs.getOrNull(3)?.song
 
                 if (s1 != null) {
                     CloudArtTile(
@@ -1034,17 +1183,17 @@ internal fun ListeningTimeSlide(
                         onClick = { s0?.let(onPreviewSong) },
                     )
                 }
-                if (s4 != null) {
+                if (s2 != null) {
                     CloudArtTile(
-                        url = s4.thumbnailUrl,
-                        fallback = s4.title,
+                        url = s2.thumbnailUrl,
+                        fallback = s2.title,
                         size = 88.dp,
                         shape = RoundedCornerShape(16.dp),
                         rotation = 8f,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .offset(x = (-4).dp, y = (-8 + floatY * 5f).dp),
-                        onClick = { onPreviewSong(s4) },
+                        onClick = { onPreviewSong(s2) },
                     )
                 }
                 if (s0 != null) {
@@ -1457,7 +1606,6 @@ internal fun ArtistCollectorCard(
                     )
                     Spacer(Modifier.height(11.dp))
 
-                    // Generously separated MINS LISTENED & PLAYS (never "Total Plays")
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1618,7 +1766,7 @@ internal fun ArtistCollectorCard(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// SLIDE 3: #1 / #2 / #3 SONG REVEAL — SHUFFLED MOSAIC + SWIPE CAROUSEL + LYRICS
+// SLIDE 3: #1 / #2 / #3 SONG REVEAL — 120 FPS SINGLE-CANVAS MOSAIC + CAROUSEL
 // ═══════════════════════════════════════════════════════════════════════════
 
 private data class SongTheme(
@@ -1646,6 +1794,7 @@ internal fun SongRevealCarouselSlide(
     onTapCover: (Song) -> Unit,
     staticSettled: Boolean = false,
 ) {
+    val context = LocalContext.current
     val top3 = remember(summary) { summary.songs.take(3) }
     if (top3.isEmpty()) return
     val pagerState = rememberPagerState(
@@ -1660,34 +1809,10 @@ internal fun SongRevealCarouselSlide(
         }
     }
 
-    var mosaicSettled by remember(staticSettled, replaySeed) { mutableStateOf(staticSettled) }
-    var pulsingCells by remember { mutableStateOf(emptySet<Int>()) }
-    var winnerPop by remember { mutableStateOf(false) }
-
-    LaunchedEffect(isCurrent, replaySeed, staticSettled) {
-        if (staticSettled) {
-            mosaicSettled = true
-            return@LaunchedEffect
-        }
-        if (!isCurrent) return@LaunchedEffect
-        mosaicSettled = false
-        winnerPop = false
-        val rng = Random(System.currentTimeMillis())
-        repeat(6) {
-            val picks = buildSet {
-                while (size < 7) {
-                    val r = rng.nextInt(45)
-                    if (r != 22) add(r)
-                }
-            }
-            pulsingCells = picks
-            delay(130L)
-        }
-        pulsingCells = emptySet()
-        winnerPop = true
-        delay(300L)
-        winnerPop = false
-        mosaicSettled = true
+    var tilesWarmedRev by remember(summary) { mutableIntStateOf(0) }
+    LaunchedEffect(summary) {
+        MosaicTileCache.warm(context, summary)
+        tilesWarmedRev++
     }
 
     val safeIdx = (if (staticSettled) activeIndex else pagerState.currentPage).coerceIn(0, top3.lastIndex)
@@ -1697,15 +1822,40 @@ internal fun SongRevealCarouselSlide(
     val animBot by animateColorAsState(theme.botBg, tween(420), label = "songBot")
     val animBloom by animateColorAsState(theme.bloom, tween(420), label = "songBloom")
 
-    val mosaicArts = remember(summary) {
-        val pool = summary.songs.take(8).mapNotNull { it.song.thumbnailUrl }.distinct()
-        List(45) { idx ->
-            val row = idx / 5
-            val col = idx % 5
-            val pick = (col * 2 + row * 3 + (row % 2)) % pool.size.coerceAtLeast(1)
+    val mosaicArtUrls = remember(summary) {
+        val pool = summary.songs.take(10).mapNotNull { it.song.thumbnailUrl }.distinct()
+        List(28) { idx ->
+            val row = idx / 4
+            val col = idx % 4
+            val pick = (col * 3 + row * 2 + (row % 2)) % pool.size.coerceAtLeast(1)
             pool.getOrNull(pick)
         }
     }
+
+    // Only TWO coarse state flips across the entire reveal (zero per-frame recomposition!)
+    var showMosaic by remember(staticSettled, replaySeed) { mutableStateOf(!staticSettled) }
+    var fgRevealed by remember(staticSettled, replaySeed) { mutableStateOf(staticSettled) }
+
+    LaunchedEffect(isCurrent, replaySeed, staticSettled) {
+        if (staticSettled) {
+            showMosaic = false
+            fgRevealed = true
+        } else if (isCurrent) {
+            showMosaic = true
+            fgRevealed = false
+        }
+    }
+
+    val fgAlpha by animateFloatAsState(
+        targetValue = if (fgRevealed) 1f else 0f,
+        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        label = "songFgAlpha",
+    )
+    val fgScale by animateFloatAsState(
+        targetValue = if (fgRevealed) 1f else 0.90f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.82f),
+        label = "songFgScale",
+    )
 
     Box(
         modifier = Modifier
@@ -1718,80 +1868,20 @@ internal fun SongRevealCarouselSlide(
                 bloomB = Triple(Offset(0.50f, 0.85f), 0.45f, Color.Transparent),
             ),
     ) {
-        val mosaicAlpha by animateFloatAsState(
-            targetValue = if (mosaicSettled) 0f else 0.94f,
-            animationSpec = tween(420),
-            label = "mosaicAlpha",
-        )
-        if (mosaicAlpha > 0.01f) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 10.dp)
-                    .graphicsLayer { alpha = mosaicAlpha },
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (r in 0 until 9) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (c in 0 until 5) {
-                            val idx = r * 5 + c
-                            val isWin = idx == 22 && winnerPop
-                            val isPulse = idx in pulsingCells
-                            val artUrl = if (idx == 22) top3[safeIdx].song.thumbnailUrl else mosaicArts[idx]
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .graphicsLayer {
-                                        val sc = when {
-                                            isWin -> 1.52f
-                                            isPulse -> 1.06f
-                                            else -> 1f
-                                        }
-                                        scaleX = sc
-                                        scaleY = sc
-                                        alpha = when {
-                                            isWin -> 1f
-                                            isPulse -> 0.96f
-                                            else -> 0.46f
-                                        }
-                                    }
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF0E0D16)),
-                            ) {
-                                if (artUrl != null) {
-                                    Cover(
-                                        url = artUrl,
-                                        fallbackText = "",
-                                        size = 96.dp,
-                                        shape = RoundedCornerShape(8.dp),
-                                        px = ROW_ART_PX,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        // Isolated 120 FPS single-Canvas overlay — never triggers parent recomposition!
+        if (showMosaic && !staticSettled) {
+            SongMosaicRevealLayer(
+                active = isCurrent,
+                replaySeed = replaySeed,
+                winnerUrl = top3[safeIdx].song.thumbnailUrl,
+                tileUrls = mosaicArtUrls,
+                tilesWarmedRev = tilesWarmedRev,
+                onRevealForeground = { fgRevealed = true },
+                onFinished = { showMosaic = false },
+            )
         }
 
-        val fgAlpha by animateFloatAsState(
-            targetValue = if (mosaicSettled) 1f else 0f,
-            animationSpec = tween(400),
-            label = "songFgAlpha",
-        )
-        val fgScale by animateFloatAsState(
-            targetValue = if (mosaicSettled) 1f else 0.88f,
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            label = "songFgScale",
-        )
-
+        // Foreground poster carousel
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1820,12 +1910,12 @@ internal fun SongRevealCarouselSlide(
                 ) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(theme.dot))
                     Text(
-                        text = "#${safeIdx + 1} SONG · ${labels.eyebrowLabel}",
+                        text = "My #${safeIdx + 1} Song · ${labels.badgeLabel}",
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W700,
-                        fontSize = 11.5.sp,
-                        letterSpacing = 1.4.sp,
-                        color = Color.White.copy(alpha = 0.82f),
+                        fontSize = 13.5.sp,
+                        letterSpacing = (-0.1).sp,
+                        color = Color.White.copy(alpha = 0.86f),
                     )
                 }
                 if (!staticSettled && top3.size > 1) {
@@ -1878,6 +1968,155 @@ internal fun SongRevealCarouselSlide(
     }
 }
 
+/**
+ * Isolated draw-only 4x7 smooth spotlight-wave mosaic reveal.
+ * Runs purely inside GPU draw phase via [withFrameNanos] with continuous sinusoidal
+ * envelopes — zero discrete stepping, zero parent recomposition, locked 120 FPS.
+ */
+@Composable
+private fun SongMosaicRevealLayer(
+    active: Boolean,
+    replaySeed: Int,
+    winnerUrl: String?,
+    tileUrls: List<String?>,
+    tilesWarmedRev: Int,
+    onRevealForeground: () -> Unit,
+    onFinished: () -> Unit,
+) {
+    // Plain mutable float elapsed ms read ONLY inside Canvas draw lambda (draw-phase invalidation only!)
+    val elapsedState = remember(replaySeed) { mutableFloatStateOf(0f) }
+    val waypoints = remember(replaySeed) {
+        val rng = Random(replaySeed.toLong() * 31L + 7L)
+        val pool = (0 until 28).filter { it != 13 && it != 14 }.shuffled(rng)
+        pool.take(6)
+    }
+
+    LaunchedEffect(active, replaySeed) {
+        if (!active) return@LaunchedEffect
+        elapsedState.floatValue = 0f
+        var revealedSent = false
+        val startNs = withFrameNanos { it }
+        while (true) {
+            val nowNs = withFrameNanos { it }
+            val ms = (nowNs - startNs) / 1_000_000f
+            elapsedState.floatValue = ms
+            if (!revealedSent && ms >= 960f) {
+                revealedSent = true
+                onRevealForeground()
+            }
+            if (ms >= 1_360f) {
+                onFinished()
+                break
+            }
+        }
+    }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 8.dp, vertical = 14.dp),
+    ) {
+        @Suppress("UNUSED_VARIABLE")
+        val warmRev = tilesWarmedRev
+        val ms = elapsedState.floatValue
+        val cols = 4
+        val rows = 7
+        val winnerIdx = 13 // Center row (row 3, col 1..2 — we center winner at exact screen center during pop)
+        val gap = 7.dp.toPx()
+        val cellW = (size.width - gap * (cols - 1)) / cols
+        val cellH = (size.height - gap * (rows - 1)) / rows
+        val cornerR = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+
+        // Overall opacity: silky fade out between 960ms and 1360ms
+        val globalOpacity = if (ms < 960f) {
+            0.94f
+        } else {
+            val fp = ((ms - 960f) / 400f).coerceIn(0f, 1f)
+            0.94f * (1f - easeOutCubicLocal(fp))
+        }
+        if (globalOpacity <= 0.01f) return@Canvas
+
+        // Winner lock progress (780ms .. 1120ms)
+        val winP = easeOutCubicLocal(((ms - 780f) / 300f).coerceIn(0f, 1f))
+        // Smooth roving search cursor gliding continuously through 6 waypoints during 0..800ms
+        val searchU = (ms / 780f).coerceIn(0f, 1f)
+        val segFloat = searchU * (waypoints.size - 1).coerceAtLeast(1)
+        val segA = segFloat.toInt().coerceIn(0, waypoints.lastIndex)
+        val segB = (segA + 1).coerceIn(0, waypoints.lastIndex)
+        val segT = segFloat - segA
+        val wA = waypoints[segA]
+        val wB = waypoints[segB]
+        val spotCol = (wA % cols) + ((wB % cols) - (wA % cols)) * segT
+        val spotRow = (wA / cols) + ((wB / cols) - (wA / cols)) * segT
+        val searchFade = (1f - winP).coerceIn(0f, 1f)
+
+        fun drawTileAt(idx: Int, cx: Float, cy: Float, sc: Float, alpha: Float, url: String?, dropShadow: Boolean) {
+            val a = (alpha * globalOpacity).coerceIn(0f, 1f)
+            if (a <= 0.01f) return
+            val dw = cellW * sc
+            val dh = cellH * sc
+            val left = cx - dw * 0.5f
+            val top = cy - dh * 0.5f
+
+            if (dropShadow && sc > 1.05f) {
+                drawRoundRect(
+                    color = Color.Black.copy(alpha = 0.52f * globalOpacity),
+                    topLeft = Offset(left - 6.dp.toPx(), top + 8.dp.toPx()),
+                    size = Size(dw + 12.dp.toPx(), dh + 12.dp.toPx()),
+                    cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                )
+            }
+            val img = MosaicTileCache.get(url)
+            if (img != null) {
+                drawImage(
+                    image = img,
+                    dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                    dstSize = IntSize(dw.roundToInt().coerceAtLeast(1), dh.roundToInt().coerceAtLeast(1)),
+                    alpha = a,
+                )
+            } else {
+                drawRoundRect(
+                    color = Color(0xFF1A1826).copy(alpha = a),
+                    topLeft = Offset(left, top),
+                    size = Size(dw, dh),
+                    cornerRadius = cornerR,
+                )
+            }
+        }
+
+        // Draw all 27 surrounding tiles with smooth wave + soft Gaussian spotlight
+        for (i in 0 until 28) {
+            if (i == winnerIdx) continue
+            val r = i / cols
+            val c = i % cols
+            val cx = c * (cellW + gap) + cellW * 0.5f
+            val cy = r * (cellH + gap) + cellH * 0.5f
+
+            val dCol = c - spotCol
+            val dRow = r - spotRow
+            val distSq = dCol * dCol + dRow * dRow
+            val spotBoost = exp(-distSq * 0.72f) * searchFade
+            val wave = 0.5f + 0.5f * sin(ms * 0.0065f - (c * 0.55f + r * 0.45f))
+            val baseAlpha = (0.34f + 0.16f * wave) * (1f - 0.45f * winP)
+            val alpha = (baseAlpha + 0.58f * spotBoost).coerceIn(0.14f, 1f)
+            val sc = 1.0f + 0.075f * spotBoost
+
+            drawTileAt(i, cx, cy, sc, alpha, tileUrls.getOrNull(i), dropShadow = false)
+        }
+
+        // Draw winner tile on top — smoothly glides to exact center & zooms cleanly!
+        val wr = winnerIdx / cols
+        val wc = winnerIdx % cols
+        val startCx = wc * (cellW + gap) + cellW * 0.5f
+        val startCy = wr * (cellH + gap) + cellH * 0.5f
+        val cx = startCx + (size.width * 0.5f - startCx) * winP
+        val cy = startCy + (size.height * 0.44f - startCy) * winP
+        val wAlpha = 0.46f + 0.54f * winP
+        val wScale = 1.0f + 0.62f * winP
+        drawTileAt(winnerIdx, cx, cy, wScale, wAlpha, winnerUrl, dropShadow = true)
+    }
+}
+
 @Composable
 private fun SongPosterPane(
     entry: RankedSong,
@@ -1891,6 +2130,7 @@ private fun SongPosterPane(
 
     LaunchedEffect(entry.song.videoId) {
         if (!AppSettings.syncedLyrics.value) return@LaunchedEffect
+        if (!forShare) delay(1_350L)
         val fetched = withContext(Dispatchers.IO) {
             withTimeoutOrNull(4_500L) {
                 runCatching {
@@ -2397,12 +2637,12 @@ internal fun AlbumFlipCarouselSlide(
                 ) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(theme.dot))
                     Text(
-                        text = "#${safeIdx + 1} ALBUM · ${labels.eyebrowLabel}",
+                        text = "My #${safeIdx + 1} Album · ${labels.badgeLabel}",
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W700,
-                        fontSize = 11.5.sp,
-                        letterSpacing = 1.4.sp,
-                        color = Color.White.copy(alpha = 0.82f),
+                        fontSize = 13.5.sp,
+                        letterSpacing = (-0.1).sp,
+                        color = Color.White.copy(alpha = 0.86f),
                     )
                 }
                 if (!staticSettled && top3.size > 1) {
@@ -2759,7 +2999,7 @@ private fun AlbumFlipPane(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// SLIDE 6: TOP 5 ALBUMS — VELVET AMETHYST 3D DECK-SHUFFLE SLEEVE CASCADE
+// SLIDE 6: TOP 5 ALBUMS — EXACT 4-BEAT DECK-SHUFFLE WITH RANDOM ROW HIGHLIGHTS
 // ═══════════════════════════════════════════════════════════════════════════
 
 @Composable
@@ -2771,36 +3011,81 @@ internal fun TopAlbumsCascadeSlide(
 ) {
     val albums = remember(summary) { summary.albumRows(5) }
     if (albums.isEmpty()) return
+
     var activeIdx by remember(summary) { mutableIntStateOf(0) }
-    var shufflingPeelIdx by remember { mutableIntStateOf(-1) }
-    var shufflingDir by remember { mutableIntStateOf(-1) }
+    // focusIdx drives BOTH the 3D cascade focus AND the highlighted album name in the Top 5 list!
+    var focusIdx by remember(summary) { mutableIntStateOf(0) }
+    var peelIdx by remember { mutableIntStateOf(-1) }
+    var peelDir by remember { mutableIntStateOf(-1) }
+    var tuckIdx by remember { mutableIntStateOf(-1) }
     var fanning by remember { mutableStateOf(false) }
+    var heroPop by remember { mutableStateOf(false) }
+    var fastMotion by remember { mutableStateOf(false) }
+    var shuffleJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
 
-    fun triggerShuffle(target: Int, dir: Int) {
+    fun triggerShuffle(rawTarget: Int, dir: Int, notifyAudio: Boolean = true) {
         val n = albums.size
-        val nextTarget = if (target == activeIdx && n > 1) (activeIdx + 1) % n else target.coerceIn(0, n - 1)
-        scope.launch {
-            shufflingPeelIdx = activeIdx
-            shufflingDir = dir
+        if (n <= 1) return
+        val target = if (rawTarget == activeIdx) (activeIdx + 1) % n else rawTarget.coerceIn(0, n - 1)
+        val startIdx = activeIdx
+
+        // Pick 2 distinct random intermediate albums so both the deck AND list names visibly riffle!
+        val others = (0 until n).filter { it != startIdx && it != target }
+        val mid1 = if (others.isNotEmpty()) others[Random.nextInt(others.size)] else target
+        val mid2 = others.firstOrNull { it != mid1 } ?: mid1
+        val firstDir = if (dir > 0) 1 else -1
+        val secondDir = -firstDir
+
+        shuffleJob?.cancel()
+        shuffleJob = scope.launch {
+            // Beat 1: Peel current front sleeve out, fan the deck, and highlight random album mid1!
+            fastMotion = true
             fanning = true
+            heroPop = false
+            tuckIdx = -1
+            peelIdx = startIdx
+            peelDir = firstDir
+            focusIdx = mid1
+            delay(125L)
+
+            // Beat 2: Tuck old front to back, riffle mid1 out the opposite side, highlight random album mid2!
+            tuckIdx = startIdx
+            peelIdx = mid1
+            peelDir = secondDir
+            focusIdx = mid2
             delay(130L)
-            activeIdx = nextTarget
-            shufflingPeelIdx = -1
-            delay(140L)
+
+            // Beat 3: Pull final target album forward with energetic hero pop & highlight final row!
+            activeIdx = target
+            focusIdx = target
+            peelIdx = -1
+            tuckIdx = mid2
             fanning = false
-            val al = albums[nextTarget]
-            val track = summary.songs.firstOrNull { it.song.albumName.equals(al.title, ignoreCase = true) }?.song
-                ?: summary.songs.firstOrNull()?.song
-            if (track != null) onPreviewAlbumTrack(track, al.artworkUrl ?: track.thumbnailUrl)
+            heroPop = true
+            if (notifyAudio) {
+                val al = albums[target]
+                val track = summary.songs.firstOrNull { it.song.albumName.equals(al.title, ignoreCase = true) }?.song
+                    ?: summary.songs.firstOrNull()?.song
+                if (track != null) onPreviewAlbumTrack(track, al.artworkUrl ?: track.thumbnailUrl)
+            }
+            delay(140L)
+
+            // Beat 4: Spring settle cleanly into resting fanned cascade
+            tuckIdx = -1
+            heroPop = false
+            fastMotion = false
         }
     }
 
-    LaunchedEffect(isCurrent) {
-        if (isCurrent && albums.size > 1) {
-            fanning = true
-            delay(180L)
-            fanning = false
+    // Run full 4-beat riffle entry shuffle (highlighting random albums before landing on #1)
+    LaunchedEffect(isCurrent, summary) {
+        if (isCurrent && albums.size >= 2) {
+            val target = activeIdx
+            val prev = (target + albums.size - 1) % albums.size
+            activeIdx = prev
+            focusIdx = prev
+            triggerShuffle(target, dir = -1, notifyAudio = false)
         }
     }
 
@@ -2832,7 +3117,7 @@ internal fun TopAlbumsCascadeSlide(
                     .pointerInput(albums.size) {
                         detectHorizontalDragGestures(
                             onDragEnd = {
-                                if (abs(dragAccum) > 54f && albums.size > 1) {
+                                if (abs(dragAccum) > 48f && albums.size > 1) {
                                     val dir = if (dragAccum < 0f) -1 else 1
                                     val next = (activeIdx + if (dragAccum < 0f) 1 else -1 + albums.size) % albums.size
                                     triggerShuffle(next, dir)
@@ -2846,64 +3131,96 @@ internal fun TopAlbumsCascadeSlide(
             ) {
                 val n = albums.size
                 val orderIndices = (0 until n).sortedBy { i ->
-                    val rel = (i - activeIdx + n) % n
-                    when (rel) {
-                        0 -> 5
-                        1 -> 4
-                        2 -> 3
-                        3 -> 2
-                        else -> 1
+                    when {
+                        i == tuckIdx -> 0
+                        i == peelIdx -> 8
+                        heroPop && i == focusIdx -> 9
+                        else -> {
+                            val rel = (i - focusIdx + n) % n
+                            when (rel) {
+                                0 -> 5
+                                1 -> 4
+                                2 -> 3
+                                3 -> 2
+                                else -> 1
+                            }
+                        }
                     }
                 }
                 orderIndices.forEach { i ->
-                    val rel = (i - activeIdx + n) % n
-                    val isPeeling = i == shufflingPeelIdx
-                    val fanBoost = if (fanning) 22f else 0f
+                    val rel = (i - focusIdx + n) % n
+                    val isPeel = i == peelIdx
+                    val isTuck = i == tuckIdx
+                    val isHero = heroPop && i == focusIdx
+                    val fanBoost = if (fanning) 24f else 0f
+
                     val tx = when {
-                        isPeeling -> shufflingDir * 124f
+                        isPeel -> peelDir * 134f
+                        isTuck -> 0f
+                        isHero -> 0f
                         rel == 0 -> 0f
-                        rel == 1 -> 68f + fanBoost
-                        rel == 2 -> -(68f + fanBoost)
-                        rel == 3 -> 118f + fanBoost
-                        else -> -(118f + fanBoost)
+                        rel == 1 -> 70f + fanBoost
+                        rel == 2 -> -(70f + fanBoost)
+                        rel == 3 -> 122f + fanBoost
+                        else -> -(122f + fanBoost)
                     }
                     val ty = when {
-                        isPeeling -> -16f
+                        isPeel -> -18f
+                        isTuck -> 22f
+                        isHero -> -12f
                         rel == 0 -> 0f
-                        rel == 1 || rel == 2 -> 8f
-                        else -> 16f
+                        rel == 1 || rel == 2 -> if (fanning) 4f else 8f
+                        else -> if (fanning) 14f else 16f
                     }
                     val sc = when {
-                        isPeeling -> 1.04f
-                        rel == 0 -> 1.15f
-                        rel == 1 || rel == 2 -> 0.92f
-                        else -> 0.76f
+                        isPeel -> 1.04f
+                        isTuck -> 0.74f
+                        isHero -> 1.23f
+                        rel == 0 -> 1.16f
+                        rel == 1 || rel == 2 -> if (fanning) 0.94f else 0.92f
+                        else -> if (fanning) 0.80f else 0.76f
                     }
                     val rot = when {
-                        isPeeling -> shufflingDir * 15f
+                        isPeel -> peelDir * 17f
+                        isTuck -> 4f
+                        isHero -> 1.4f
                         rel == 0 -> -1.5f
-                        rel == 1 -> 5f + if (fanning) 4f else 0f
-                        rel == 2 -> -5f - if (fanning) 4f else 0f
-                        rel == 3 -> 10f
-                        else -> -10f
+                        rel == 1 -> if (fanning) 9f else 5f
+                        rel == 2 -> if (fanning) -9f else -5f
+                        rel == 3 -> if (fanning) 14f else 10f
+                        else -> if (fanning) -14f else -10f
                     }
                     val alphaTarget = when {
-                        isPeeling -> 0.94f
+                        isPeel -> 0.96f
+                        isTuck -> 0.36f
+                        isHero -> 1f
                         rel == 0 -> 1f
                         rel == 1 || rel == 2 -> 0.88f
                         else -> 0.54f
                     }
 
-                    val ax by animateFloatAsState(tx, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f), label = "cx$i")
-                    val ay by animateFloatAsState(ty, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f), label = "cy$i")
-                    val asc by animateFloatAsState(sc, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f), label = "csc$i")
-                    val arot by animateFloatAsState(rot, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f), label = "cr$i")
-                    val aalpha by animateFloatAsState(alphaTarget, tween(240), label = "ca$i")
+                    val motionSpec = if (fastMotion) {
+                        tween<Float>(190, easing = FastOutSlowInEasing)
+                    } else {
+                        spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f)
+                    }
 
+                    val ax by animateFloatAsState(tx, motionSpec, label = "cx$i")
+                    val ay by animateFloatAsState(ty, motionSpec, label = "cy$i")
+                    val asc by animateFloatAsState(sc, motionSpec, label = "csc$i")
+                    val arot by animateFloatAsState(rot, motionSpec, label = "cr$i")
+                    val aalpha by animateFloatAsState(alphaTarget, tween(if (fastMotion) 160 else 240), label = "ca$i")
+
+                    val zOrder = when {
+                        isHero -> 9f
+                        isPeel -> 8f
+                        isTuck -> 0f
+                        else -> (6 - rel).toFloat()
+                    }
                     val shape = RoundedCornerShape(16.dp)
                     Box(
                         modifier = Modifier
-                            .zIndex(if (isPeeling) 8f else (6 - rel).toFloat())
+                            .zIndex(zOrder)
                             .offset(x = ax.dp, y = ay.dp)
                             .graphicsLayer {
                                 scaleX = asc
@@ -2912,11 +3229,12 @@ internal fun TopAlbumsCascadeSlide(
                                 alpha = aalpha
                             }
                             .size(144.dp)
-                            .shadow(22.dp, shape, clip = false)
+                            .shadow(if (isHero) 30.dp else 22.dp, shape, clip = false)
                             .clip(shape)
                             .border(1.dp, Color.White.copy(alpha = 0.20f), shape)
                             .clickable {
-                                val dir = if (rel == 2 || rel == 4) 1 else -1
+                                val clickRel = (i - activeIdx + n) % n
+                                val dir = if (clickRel == 2 || clickRel == 4) 1 else -1
                                 triggerShuffle(i, dir)
                             },
                     ) {
@@ -2931,10 +3249,16 @@ internal fun TopAlbumsCascadeSlide(
                 }
             }
 
+            // Architectural hairline 5-album index list — highlights focusIdx live during the riffle shuffle!
             Column(Modifier.fillMaxWidth()) {
                 albums.forEachIndexed { idx, al ->
                     if (idx > 0) HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
-                    val active = idx == activeIdx
+                    val highlighted = idx == focusIdx
+                    val shiftX by animateDpAsState(
+                        targetValue = if (highlighted) 4.dp else 0.dp,
+                        animationSpec = tween(160),
+                        label = "alRowX$idx",
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2943,7 +3267,7 @@ internal fun TopAlbumsCascadeSlide(
                                 triggerShuffle(idx, dir)
                             }
                             .padding(vertical = 9.dp)
-                            .offset(x = if (active) 4.dp else 0.dp),
+                            .offset(x = shiftX),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -2957,17 +3281,17 @@ internal fun TopAlbumsCascadeSlide(
                                 fontFamily = SFProDisplay,
                                 fontWeight = FontWeight.W700,
                                 fontSize = 13.5.sp,
-                                color = if (active) Color(0xFFF8D48C) else Color.White.copy(alpha = 0.44f),
+                                color = if (highlighted) Color(0xFFF8D48C) else Color.White.copy(alpha = 0.44f),
                                 modifier = Modifier.width(14.dp),
                             )
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     text = al.title,
                                     fontFamily = SFProDisplay,
-                                    fontWeight = if (active) FontWeight.W800 else FontWeight.W600,
+                                    fontWeight = if (highlighted) FontWeight.W800 else FontWeight.W600,
                                     fontSize = 16.sp,
                                     letterSpacing = (-0.3).sp,
-                                    color = if (active) Color.White else Color.White.copy(alpha = 0.66f),
+                                    color = if (highlighted) Color.White else Color.White.copy(alpha = 0.66f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -2989,7 +3313,7 @@ internal fun TopAlbumsCascadeSlide(
                             fontFamily = SFProDisplay,
                             fontWeight = FontWeight.W600,
                             fontSize = 12.5.sp,
-                            color = if (active) Color.White else Color.White.copy(alpha = 0.50f),
+                            color = if (highlighted) Color.White else Color.White.copy(alpha = 0.50f),
                         )
                     }
                 }
@@ -3398,7 +3722,7 @@ internal fun TopGenresSoundstageSlide(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// SLIDE 8: LISTENING RHYTHM — 24-HOUR SOUND HORIZON + SCRUBBABLE CELESTIAL ORB
+// SLIDE 8: LISTENING RHYTHM — 24-HOUR SOUND HORIZON + FULL "mins" LABELS
 // ═══════════════════════════════════════════════════════════════════════════
 
 private data class RhythmPhase(
@@ -3480,7 +3804,7 @@ internal fun ListeningRhythmSlide(
 
     val focusMins = (hours[focusHour] / 60_000L).coerceAtLeast(0L)
     val dailyAvgMins = ((summary.totalMs / 60_000L) / labels.daysInPeriod.coerceAtLeast(1)).coerceAtLeast(1L)
-    val peakDayLabel = summary.busiestDay?.let { formatDay(context, it) } ?: labels.badgeLabel
+    val peakDayLabel = summary.busiestDay?.let { formatShortDay(context, it) } ?: labels.badgeLabel
     val peakDayMins = (summary.busiestDayMs / 60_000L).coerceAtLeast(0L)
 
     Box(
@@ -3818,13 +4142,17 @@ internal fun ListeningRhythmSlide(
                             append("Peak Day · ")
                             withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
                                 append(peakDayLabel)
-                                if (peakDayMins > 0L) append(" (${grouped(peakDayMins)}m)")
+                                if (peakDayMins > 0L) append(" (${grouped(peakDayMins)} mins)")
                             }
                         },
                         fontFamily = SFProDisplay,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         color = Color.White.copy(alpha = 0.62f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = buildAnnotatedString {
                             append("Daily Avg · ")
@@ -3833,8 +4161,9 @@ internal fun ListeningRhythmSlide(
                             }
                         },
                         fontFamily = SFProDisplay,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         color = Color.White.copy(alpha = 0.62f),
+                        maxLines = 1,
                     )
                 }
             }
@@ -4425,25 +4754,15 @@ internal fun ReplayDeckShareCard(
             )
 
             DeckSlide.ListeningTime -> ListeningTimeSlide(summary, labels, isCurrent = true, onPreviewSong = {}, forShare = true)
-            DeckSlide.SongRevealCarousel -> SongRevealCarouselSlide(
+            DeckSlide.SongRevealCarousel -> SongShareStoryCard(
                 summary = summary,
                 labels = labels,
-                activeIndex = songIndex,
-                isCurrent = true,
-                replaySeed = 0,
-                onActiveIndexChange = {},
-                onTapCover = {},
-                staticSettled = true,
+                songIndex = songIndex,
             )
-            DeckSlide.AlbumRevealCarousel -> AlbumFlipCarouselSlide(
+            DeckSlide.AlbumRevealCarousel -> AlbumShareStoryCard(
                 summary = summary,
                 labels = labels,
-                activeIndex = albumIndex,
-                isCurrent = true,
-                replaySeed = 0,
-                onActiveIndexChange = {},
-                onPreviewTrack = { _, _ -> },
-                staticSettled = true,
+                albumIndex = albumIndex,
             )
             DeckSlide.TopGenres -> TopGenresSoundstageSlide(
                 summary = summary,
@@ -4468,6 +4787,8 @@ internal fun ReplayDeckShareCard(
 
         val needsHeader = effectiveSlide !is DeckSlide.SummaryPoster &&
             effectiveSlide !is DeckSlide.TopArtistsCards &&
+            effectiveSlide !is DeckSlide.SongRevealCarousel &&
+            effectiveSlide !is DeckSlide.AlbumRevealCarousel &&
             effectiveSlide !is DeckSlide.TopSongsList &&
             effectiveSlide !is DeckSlide.TopAlbumsList
         if (needsHeader) {
@@ -4508,6 +4829,190 @@ internal fun ReplayDeckShareCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SongShareStoryCard(
+    summary: ReplaySummary,
+    labels: PeriodLabels,
+    songIndex: Int,
+) {
+    val top3 = remember(summary) { summary.songs.take(3) }
+    val safeIdx = songIndex.coerceIn(0, (top3.size - 1).coerceAtLeast(0))
+    val entry = top3.getOrNull(safeIdx)
+    if (entry == null) {
+        SummaryPosterSlide(summary, labels, forShare = true)
+        return
+    }
+    val theme = SONG_THEMES[safeIdx % SONG_THEMES.size]
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .twilightBackdrop(
+                topColor = theme.topBg,
+                midColor = theme.midBg,
+                bottomColor = theme.botBg,
+                bloomA = Triple(Offset(0.50f, 0.36f), 0.72f, theme.bloom),
+                bloomB = Triple(Offset(0.86f, 0.90f), 0.60f, theme.bloom.copy(alpha = 0.24f)),
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 52.dp, bottom = 34.dp, start = 24.dp, end = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "My #${safeIdx + 1} Song",
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W800,
+                    fontSize = 26.sp,
+                    letterSpacing = 0.3.sp,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = labels.badgeLabel,
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W600,
+                    fontSize = 13.sp,
+                    color = Color.White.copy(alpha = 0.56f),
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                SongPosterPane(
+                    entry = entry,
+                    auraColor = theme.bloom,
+                    forShare = true,
+                    onTapCover = {},
+                )
+            }
+
+            ShareCardBrandFooter(accentColor = theme.dot.copy(alpha = 0.92f))
+        }
+    }
+}
+
+@Composable
+private fun AlbumShareStoryCard(
+    summary: ReplaySummary,
+    labels: PeriodLabels,
+    albumIndex: Int,
+) {
+    val top3 = remember(summary) { summary.albumRows(3) }
+    val safeIdx = albumIndex.coerceIn(0, (top3.size - 1).coerceAtLeast(0))
+    val album = top3.getOrNull(safeIdx)
+    if (album == null) {
+        SummaryPosterSlide(summary, labels, forShare = true)
+        return
+    }
+    val theme = ALBUM_THEMES[safeIdx % ALBUM_THEMES.size]
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .twilightBackdrop(
+                topColor = theme.topBg,
+                midColor = theme.midBg,
+                bottomColor = theme.botBg,
+                bloomA = Triple(Offset(0.22f, 0.16f), 0.72f, theme.bloomA),
+                bloomB = Triple(Offset(0.84f, 0.80f), 0.68f, theme.bloomB),
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 52.dp, bottom = 34.dp, start = 24.dp, end = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "My #${safeIdx + 1} Album",
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W800,
+                    fontSize = 26.sp,
+                    letterSpacing = 0.3.sp,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = labels.badgeLabel,
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W600,
+                    fontSize = 13.sp,
+                    color = Color.White.copy(alpha = 0.56f),
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                AlbumFlipPane(
+                    summary = summary,
+                    album = album,
+                    rank = safeIdx + 1,
+                    theme = theme,
+                    labels = labels,
+                    replaySeed = 0,
+                    forShare = true,
+                    onPreviewTrack = { _, _ -> },
+                )
+            }
+
+            ShareCardBrandFooter(accentColor = theme.dot.copy(alpha = 0.92f))
+        }
+    }
+}
+
+@Composable
+private fun ShareCardBrandFooter(accentColor: Color) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(accentColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_logo),
+                contentDescription = null,
+                tint = Color(0xFF141226),
+                modifier = Modifier.size(width = 20.dp, height = 14.dp),
+            )
+        }
+        Text(
+            text = "ZEN  MUSIC  /  REPLAY",
+            fontFamily = SFProDisplay,
+            fontWeight = FontWeight.W800,
+            fontSize = 14.5.sp,
+            letterSpacing = 1.0.sp,
+            color = accentColor,
+        )
     }
 }
 

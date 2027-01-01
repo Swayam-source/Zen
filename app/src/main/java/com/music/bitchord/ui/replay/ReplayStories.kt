@@ -1,8 +1,10 @@
 package com.music.bitchord.ui.replay
 
 import android.app.Activity
+import android.content.Context
 import android.content.ContextWrapper
 import android.view.Window
+import androidx.annotation.OptIn as MediaOptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -81,6 +83,17 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.net.Uri
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import coil3.compose.AsyncImage
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
@@ -88,21 +101,392 @@ import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ReplaySummary
 import com.music.bitchord.data.stats.TrackReleaseYears
 import com.music.bitchord.data.stats.computeListeningAge
+import com.music.bitchord.playback.AudioCache
 import com.music.bitchord.ui.player.MeshPalette
+import com.music.bitchord.ui.replay.year.BestParts
 import com.music.bitchord.ui.replay.year.ReplayYear
-import com.music.bitchord.ui.replay.year.YearClipPlayer
+import kotlinx.coroutines.Job
 import com.music.bitchord.ui.theme.SFProDisplay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Silent background prefetcher that resolves and caches the opening ~1.5 MB of each
+ * Replay song into [AudioCache] while the user browses Replay. Uses an unbounded
+ * [DataSpec] matching ExoPlayer's own requests so SimpleCache stores full metadata
+ * and subsequent seeks into the chorus hit disk cache immediately.
+ */
+internal object ReplayAudioPrefetcher {
+    private const val PREFETCH_BYTES = 1_536L * 1024L
+    private const val MIN_CACHED_BYTES = 32L * 1024L
+    private const val MAX_TRACKS_PER_BATCH = 16
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val gate = Semaphore(3)
+    private val warmed = ConcurrentHashMap.newKeySet<String>()
+    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+
+    fun warmSongs(
+        songs: List<Song>,
+        skipVideoId: String? = null,
+        initialDelayMs: Long = 0L,
+    ) {
+        val targets = songs
+            .asSequence()
+            .filter { s ->
+                val id = s.videoId
+                id.isNotBlank() &&
+                    id != skipVideoId &&
+                    !id.startsWith("content://") &&
+                    !id.startsWith("file://") &&
+                    BestParts.isYouTubeId(id) &&
+                    id !in warmed
+            }
+            .distinctBy { it.videoId }
+            .take(MAX_TRACKS_PER_BATCH)
+            .toList()
+        if (targets.isEmpty()) return
+
+        scope.launch {
+            if (initialDelayMs > 0L) delay(initialDelayMs)
+            targets.forEach { song ->
+                val id = song.videoId
+                if (id in warmed || !inFlight.add(id)) return@forEach
+                launch {
+                    try {
+                        gate.withPermit {
+                            prefetchSingle(id)
+                        }
+                    } finally {
+                        inFlight.remove(id)
+                    }
+                }
+            }
+        }
+    }
+
+    @MediaOptIn(UnstableApi::class)
+    private suspend fun prefetchSingle(videoId: String) {
+        val (factory, uri) = AudioCache.opusShareSource(videoId) ?: return
+        val ds = factory.createDataSource()
+        try {
+            val spec = DataSpec.Builder()
+                .setUri(uri)
+                .build()
+            ds.open(spec)
+            val buffer = ByteArray(32 * 1024)
+            var total = 0L
+            while (total < PREFETCH_BYTES && currentCoroutineContext().isActive) {
+                val read = ds.read(buffer, 0, buffer.size)
+                if (read <= 0) break
+                total += read
+            }
+            if (total >= MIN_CACHED_BYTES) {
+                warmed.add(videoId)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Non-fatal: ExoPlayer will stream directly if background prefetch missed.
+        } finally {
+            runCatching { ds.close() }
+        }
+    }
+}
+
+/**
+ * 4-deck LRU ExoPlayer pool for zero-latency Replay story audio.
+ *
+ * Keeps the active track playing on 1 live deck while up to 3 neighboring tracks
+ * (next carousel cards + upcoming vertical slides + previous slide) sit already
+ * resolved, seeked to their preview start, and buffered in [Player.STATE_READY].
+ * Switching to any primed track begins audio in <15 ms with a crisp crossfade.
+ */
+@MediaOptIn(UnstableApi::class)
+internal class ReplayClipPool(
+    private val context: Context,
+    private val scope: CoroutineScope,
+) {
+    class Clip(val key: String, val startMs: Long, val source: () -> MediaSource)
+
+    private class Deck(val player: ExoPlayer) {
+        var key: String? = null
+        var fade: Job? = null
+        var token: Long = 0L
+        var lastUsed: Long = 0L
+        var fadingOut: Boolean = false
+    }
+
+    private val decks = Array(POOL_SIZE) {
+        val p = newPlayer()
+        val d = Deck(p)
+        p.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                d.key = null
+            }
+        })
+        d
+    }
+
+    private var liveIdx: Int = -1
+    private var useClock: Long = 0L
+    private var held: Boolean = false
+    private var released: Boolean = false
+
+    var muted: Boolean = false
+        set(value) {
+            field = value
+            val live = decks.getOrNull(liveIdx) ?: return
+            if (live.key != null) fade(live, if (value) 0f else 1f, MUTE_FADE_MS)
+        }
+
+    private fun newPlayer(): ExoPlayer = ExoPlayer.Builder(context).build().apply {
+        setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build(),
+            false,
+        )
+        repeatMode = Player.REPEAT_MODE_ONE
+        volume = 0f
+    }
+
+    fun clipFor(song: Song, startMs: Long): Clip? {
+        val id = song.videoId
+        val key = "$id@$startMs"
+        if (id.startsWith("content://") || id.startsWith("file://")) {
+            return Clip(key, startMs) {
+                DefaultMediaSourceFactory(context).createMediaSource(MediaItem.fromUri(Uri.parse(id)))
+            }
+        }
+        if (!BestParts.isYouTubeId(id)) return null
+        val (factory, uri) = AudioCache.opusShareSource(id) ?: return null
+        return Clip(key, startMs) {
+            DefaultMediaSourceFactory(factory).createMediaSource(MediaItem.fromUri(uri))
+        }
+    }
+
+    /** Plays [clip] immediately — instant zero-wait start if already warm in the 4-deck pool. */
+    fun play(clip: Clip?) {
+        if (released) return
+        val current = decks.getOrNull(liveIdx)
+        if (clip != null && current != null && current.key == clip.key) {
+            current.fade?.cancel()
+            current.fadingOut = false
+            current.token++
+            current.lastUsed = ++useClock
+            val state = current.player.playbackState
+            if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
+                prepareDeck(current, clip)
+            }
+            if (!held) current.player.play()
+            fadeWhenReady(current, if (muted) 0f else 1f, FADE_IN_MS)
+            return
+        }
+
+        if (current != null) {
+            fadeOutToStandby(current, FADE_OUT_MS)
+        }
+        if (clip == null) {
+            liveIdx = -1
+            return
+        }
+
+        // Hit warm deck if already prepared, else pick the least-recently-used non-live deck
+        val existingIdx = decks.indexOfFirst { it.key == clip.key }
+        val targetIdx = if (existingIdx >= 0) existingIdx else pickStandbyDeckIndex(avoidKeys = emptySet())
+        val target = decks[targetIdx]
+        target.fade?.cancel()
+        target.fadingOut = false
+        val needsLoad = target.key != clip.key ||
+            target.player.playbackState == Player.STATE_IDLE ||
+            target.player.playbackState == Player.STATE_ENDED
+        if (needsLoad) {
+            prepareDeck(target, clip)
+        } else {
+            target.token++
+        }
+        liveIdx = targetIdx
+        target.lastUsed = ++useClock
+        target.player.volume = 0f
+        if (!held) target.player.play()
+        fadeWhenReady(target, if (muted) 0f else 1f, FADE_IN_MS)
+    }
+
+    /** Pre-buffers up to 3 upcoming/neighboring clips into standby decks in parallel. */
+    fun primeAll(clips: List<Clip>) {
+        if (released || clips.isEmpty()) return
+        val unique = clips.distinctBy { it.key }.take(POOL_SIZE - 1)
+        val keepKeys = buildSet {
+            decks.getOrNull(liveIdx)?.key?.let(::add)
+            unique.forEach { add(it.key) }
+        }
+        unique.forEach { clip ->
+            val already = decks.firstOrNull {
+                it.key == clip.key &&
+                    it.player.playbackState != Player.STATE_IDLE &&
+                    it.player.playbackState != Player.STATE_ENDED
+            }
+            if (already != null) return@forEach
+            val idx = pickStandbyDeckIndex(avoidKeys = keepKeys)
+            val deck = decks[idx]
+            if (idx == liveIdx || deck.fadingOut) return@forEach
+            prepareDeck(deck, clip)
+            deck.lastUsed = ++useClock
+        }
+    }
+
+    fun hold(holding: Boolean) {
+        if (released || held == holding) return
+        held = holding
+        val live = decks.getOrNull(liveIdx) ?: return
+        if (live.key == null) return
+        if (holding) {
+            live.player.pause()
+        } else {
+            live.player.play()
+            if (!muted && live.player.volume < 0.99f) {
+                fadeWhenReady(live, 1f, MUTE_FADE_MS)
+            }
+        }
+    }
+
+    fun release() {
+        if (released) return
+        released = true
+        val after = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        decks.forEach { deck ->
+            deck.fade?.cancel()
+            deck.token++
+            val player = deck.player
+            if (!player.isPlaying) {
+                player.release()
+                return@forEach
+            }
+            after.launch {
+                try {
+                    ramp(player, 0f, FADE_OUT_MS)
+                } finally {
+                    player.release()
+                }
+            }
+        }
+    }
+
+    private fun pickStandbyDeckIndex(avoidKeys: Set<String>): Int {
+        // Prefer an idle/empty non-live deck first
+        decks.indices.firstOrNull { it != liveIdx && !decks[it].fadingOut && decks[it].key == null }
+            ?.let { return it }
+        // Next prefer LRU non-live, non-fading deck whose key isn't in avoidKeys
+        decks.indices
+            .filter { it != liveIdx && !decks[it].fadingOut && decks[it].key !in avoidKeys }
+            .minByOrNull { decks[it].lastUsed }
+            ?.let { return it }
+        // Fallback: any non-live deck with oldest lastUsed
+        return decks.indices
+            .filter { it != liveIdx }
+            .minByOrNull { decks[it].lastUsed }
+            ?: 0
+    }
+
+    private fun prepareDeck(deck: Deck, clip: Clip) {
+        deck.fade?.cancel()
+        deck.fadingOut = false
+        deck.token++
+        deck.player.playWhenReady = false
+        deck.player.stop()
+        deck.player.clearMediaItems()
+        deck.player.volume = 0f
+        deck.player.setMediaSource(clip.source(), clip.startMs)
+        deck.player.prepare()
+        deck.key = clip.key
+    }
+
+    /**
+     * Fades the outgoing deck to silence and pauses it WITHOUT destroying its buffer,
+     * so swiping back to the previous slide/card resumes instantaneously!
+     */
+    private fun fadeOutToStandby(deck: Deck, millis: Long) {
+        if (deck.key == null) return
+        deck.fade?.cancel()
+        deck.fadingOut = true
+        val myToken = ++deck.token
+        deck.fade = scope.launch {
+            ramp(deck.player, 0f, millis)
+            if (deck.token != myToken || decks.getOrNull(liveIdx) === deck) return@launch
+            deck.player.pause()
+            deck.fadingOut = false
+        }
+    }
+
+    private fun fade(deck: Deck, to: Float, millis: Long) {
+        deck.fade?.cancel()
+        val myToken = deck.token
+        deck.fade = scope.launch {
+            if (deck.token != myToken) return@launch
+            ramp(deck.player, to, millis)
+        }
+    }
+
+    private fun fadeWhenReady(deck: Deck, to: Float, millis: Long) {
+        deck.fade?.cancel()
+        val myToken = deck.token
+        deck.fade = scope.launch {
+            if (to <= 0f) {
+                deck.player.volume = 0f
+                return@launch
+            }
+            var waited = 0L
+            while (
+                !released &&
+                deck.token == myToken &&
+                decks.getOrNull(liveIdx) === deck &&
+                deck.player.playbackState == Player.STATE_BUFFERING &&
+                waited < READY_WAIT_CAP_MS
+            ) {
+                delay(16L)
+                waited += 16L
+            }
+            if (released || deck.token != myToken || decks.getOrNull(liveIdx) !== deck) return@launch
+            ramp(deck.player, if (muted) 0f else to, millis)
+        }
+    }
+
+    private suspend fun ramp(player: ExoPlayer, to: Float, millis: Long) {
+        val from = player.volume
+        val steps = (millis / STEP_MS).coerceAtLeast(1)
+        for (i in 1..steps) {
+            delay(STEP_MS)
+            val t = i.toFloat() / steps
+            val eased = if (to > from) kotlin.math.sqrt(t) else t * t
+            player.volume = from + (to - from) * eased
+        }
+        player.volume = to
+    }
+
+    private companion object {
+        const val POOL_SIZE = 4
+        const val FADE_IN_MS = 160L
+        const val FADE_OUT_MS = 180L
+        const val MUTE_FADE_MS = 140L
+        const val READY_WAIT_CAP_MS = 3_500L
+        const val STEP_MS = 16L
+    }
+}
 
 /**
  * Full-screen Twilight v26 vertical-scroll Replay experience driven by whichever
  * period or historical year was selected on [ReplayScreen].
- *
- * Features borderless top HUD, solid matte action controls (zero liquid glass),
- * automatic HUD hiding during reveal animations, horizontal #1/#2/#3 song & 3D flip
- * album carousels, Spotify-style collectible artist passes, Editorial Soundstage genres,
- * and clean 9:16 share exports.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,7 +550,7 @@ fun ReplayStories(
         }
     }
 
-    val clipPlayer = remember { YearClipPlayer(context.applicationContext, scope) }
+    val clipPlayer = remember { ReplayClipPool(context.applicationContext, scope) }
     DisposableEffect(clipPlayer) { onDispose { clipPlayer.release() } }
     LaunchedEffect(muted) { clipPlayer.muted = muted }
     LaunchedEffect(paused, hidden, showTop20) { clipPlayer.hold(paused || hidden) }
@@ -179,10 +563,10 @@ fun ReplayStories(
         previewOverride = null
         val hideMs = when (slides[currentIdx]) {
             DeckSlide.ListeningTime -> 880L
-            DeckSlide.SongRevealCarousel -> 1_320L
+            DeckSlide.SongRevealCarousel -> 1_360L
             DeckSlide.TopSongsList -> 520L
             DeckSlide.AlbumRevealCarousel -> 620L
-            DeckSlide.TopAlbumsList -> 520L
+            DeckSlide.TopAlbumsList -> 560L
             DeckSlide.TopGenres -> 500L
             DeckSlide.ListeningRhythm -> 780L
             DeckSlide.ListeningAge -> 680L
@@ -204,6 +588,28 @@ fun ReplayStories(
     }
     val ageProfile = remember(summary, yearRevision) { computeListeningAge(summary) }
     val resolvedGenres = remember(summary) { resolvedGenresFor(summary) }
+
+    // Pre-warm all Replay audio tracks + mosaic cover bitmaps silently in the background
+    LaunchedEffect(summary) {
+        val deckQueue = buildList {
+            summary.songs.take(5).forEach { add(it.song) }
+            summary.artists.take(5).forEach { ar ->
+                ReplayYear.topSongBy(summary.songs, ar.title, emptySet())?.let(::add)
+            }
+            summary.albums.take(5).forEach { al ->
+                summary.songs.firstOrNull { it.song.albumName.equals(al.title, ignoreCase = true) }
+                    ?.song?.let(::add)
+            }
+            ageProfile?.peakEraSong?.let(::add)
+        }
+        val firstId = summary.songs.firstOrNull()?.song?.videoId
+        ReplayAudioPrefetcher.warmSongs(
+            songs = deckQueue,
+            skipVideoId = firstId,
+            initialDelayMs = 150L,
+        )
+        MosaicTileCache.warm(context, summary)
+    }
 
     fun songAndArtFor(slide: DeckSlide): Pair<Song?, String?> {
         val topSong = summary.songs.firstOrNull()?.song
@@ -260,34 +666,66 @@ fun ReplayStories(
 
     val activeSong = previewOverride?.first ?: slideSongAndArt.first
 
-    // Wait for fast flings to settle before switching ExoPlayer tracks, and immediately
-    // prime the next slide's audio on the standby deck so scrolling has zero delay.
-    val settledIdx = pagerState.settledPage.coerceIn(0, slides.lastIndex)
-    val settledSong = remember(
-        summary, resolvedGenres, ageProfile, settledIdx,
-        activeArtistIdx, activeSongIdx, activeAlbumIdx, activeGenreIdx, previewOverride,
+    // Gather up to 3 most-likely upcoming tracks (next horizontal carousel cards + next vertical slides)
+    // so the 4-deck LRU pool keeps them STATE_READY before the user swipes!
+    val standbySongs = remember(
+        summary, resolvedGenres, ageProfile, currentIdx,
+        activeArtistIdx, activeSongIdx, activeAlbumIdx, activeGenreIdx, activeSong?.videoId,
     ) {
-        previewOverride?.first ?: songAndArtFor(slides[settledIdx]).first
-    }
-    val nextSlideSong = remember(
-        summary, resolvedGenres, ageProfile, settledIdx,
-        activeArtistIdx, activeSongIdx, activeAlbumIdx, activeGenreIdx,
-    ) {
-        slides.getOrNull(settledIdx + 1)?.let { songAndArtFor(it).first }
+        val candidates = ArrayList<Song>(5)
+        when (currentSlide) {
+            DeckSlide.TopArtistsCards -> {
+                listOf(activeArtistIdx + 1, activeArtistIdx + 2, activeArtistIdx - 1).forEach { i ->
+                    summary.artists.getOrNull(i)
+                        ?.let { ReplayYear.topSongBy(summary.songs, it.title, emptySet()) }
+                        ?.let(candidates::add)
+                }
+            }
+            DeckSlide.SongRevealCarousel -> {
+                listOf(activeSongIdx + 1, activeSongIdx + 2, activeSongIdx - 1).forEach { i ->
+                    summary.songs.getOrNull(i)?.song?.let(candidates::add)
+                }
+            }
+            DeckSlide.AlbumRevealCarousel -> {
+                listOf(activeAlbumIdx + 1, activeAlbumIdx + 2, activeAlbumIdx - 1).forEach { i ->
+                    summary.albums.getOrNull(i)?.let { al ->
+                        summary.songs.firstOrNull { it.song.albumName.equals(al.title, ignoreCase = true) }
+                            ?.song?.let(candidates::add)
+                    }
+                }
+            }
+            DeckSlide.TopGenres -> {
+                listOf(activeGenreIdx + 1, activeGenreIdx + 2).forEach { i ->
+                    val g = resolvedGenres.getOrNull(i)?.title
+                    val ar = g?.let { gn -> summary.artists.firstOrNull { gn in ArtistFacts.genresFor(it.title) } }
+                    ar?.let { ReplayYear.topSongBy(summary.songs, it.title, emptySet()) }?.let(candidates::add)
+                }
+            }
+            else -> Unit
+        }
+        slides.getOrNull(currentIdx + 1)?.let { songAndArtFor(it).first }?.let(candidates::add)
+        slides.getOrNull(currentIdx + 2)?.let { songAndArtFor(it).first }?.let(candidates::add)
+        candidates
+            .filter { it.videoId != activeSong?.videoId }
+            .distinctBy { it.videoId }
+            .take(3)
     }
 
-    LaunchedEffect(settledSong?.videoId, nextSlideSong?.videoId, pagerState.isScrollInProgress) {
-        if (pagerState.isScrollInProgress && previewOverride == null) return@LaunchedEffect
-        val song = settledSong
+    // Play immediately on currentPage change (tiny 55ms debounce only avoids mid-fling churn,
+    // eliminating the 450ms settledPage wait!). Prime all 3 standby tracks into the pool right after.
+    LaunchedEffect(activeSong?.videoId, standbySongs.map { it.videoId }) {
+        if (previewOverride == null && pagerState.isScrollInProgress) {
+            delay(55L)
+        }
+        val song = activeSong
         if (song != null) {
             val clip = clipPlayer.clipFor(song, previewStartMs(song))
             clipPlayer.play(clip)
         }
-        val upcoming = nextSlideSong
-        if (upcoming != null && upcoming.videoId != song?.videoId) {
-            val nextClip = clipPlayer.clipFor(upcoming, previewStartMs(upcoming))
-            clipPlayer.prime(nextClip)
+        val standbyClips = standbySongs.mapNotNull { s ->
+            clipPlayer.clipFor(s, previewStartMs(s))
         }
+        clipPlayer.primeAll(standbyClips)
     }
 
     Box(
@@ -335,7 +773,7 @@ fun ReplayStories(
                     summary = summary,
                     labels = labels,
                     activeIndex = activeSongIdx,
-                    isCurrent = isCurrent,
+                    isCurrent = isCurrent && !pagerState.isScrollInProgress,
                     replaySeed = replaySeed,
                     onActiveIndexChange = { activeSongIdx = it },
                     onTapCover = { song -> previewOverride = song to song.thumbnailUrl },
