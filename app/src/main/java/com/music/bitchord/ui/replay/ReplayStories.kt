@@ -609,6 +609,7 @@ fun ReplayStories(
             initialDelayMs = 150L,
         )
         MosaicTileCache.warm(context, summary)
+        ReplayLyricsCache.warmSongs(context, summary.songs.take(3).map { it.song })
     }
 
     fun songAndArtFor(slide: DeckSlide): Pair<Song?, String?> {

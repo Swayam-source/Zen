@@ -106,6 +106,7 @@ object ListeningStats {
     private class Cached(
         val period: ReplayPeriod,
         val year: Int?,
+        val month: YearMonth?,
         val version: Long,
         val facts: Int,
         val day: LocalDate,
@@ -334,7 +335,15 @@ object ListeningStats {
     fun availableYears(): List<Int> =
         (allMonths().map { it.year } + LocalDate.now().year).distinct().sortedDescending()
 
-    suspend fun summary(period: ReplayPeriod, year: Int? = null): ReplaySummary = withContext(Dispatchers.IO) {
+    /** Every calendar month with recorded listening (plus the current month), newest first. */
+    fun availableMonths(): List<YearMonth> =
+        (allMonths() + YearMonth.now()).distinct().sortedDescending()
+
+    suspend fun summary(
+        period: ReplayPeriod,
+        year: Int? = null,
+        month: YearMonth? = null,
+    ): ReplaySummary = withContext(Dispatchers.IO) {
         flushAndAwait()
         val today = LocalDate.now()
         val targetYear = when {
@@ -342,40 +351,53 @@ object ListeningStats {
             period == ReplayPeriod.THIS_YEAR -> year ?: today.year
             else -> null
         }
+        val targetMonth = if (period == ReplayPeriod.THIS_MONTH) (month ?: YearMonth.from(today)) else null
         val facts = ArtistFacts.revision.value
         cached?.takeIf {
-            it.period == period && it.year == targetYear && it.version == version && it.facts == facts && it.day == today
+            it.period == period &&
+                it.year == targetYear &&
+                it.month == targetMonth &&
+                it.version == version &&
+                it.facts == facts &&
+                it.day == today
         }?.let { return@withContext it.summary }
 
         val merged = MergedBucket()
-        fun monthBuckets(month: YearMonth): List<StoredBucket> =
-            listOfNotNull(read(month.toString())) + PeerListening.buckets(month.toString())
+        fun monthBuckets(m: YearMonth): List<StoredBucket> =
+            listOfNotNull(read(m.toString())) + PeerListening.buckets(m.toString())
         when {
             period.needsDayFilter() -> {
                 val range = period.range(today)!!
-                allMonths().filter { month ->
-                    val start = month.atDay(1)
-                    val end = month.atEndOfMonth()
+                allMonths().filter { m ->
+                    val start = m.atDay(1)
+                    val end = m.atEndOfMonth()
                     !(end < range.first || start > range.second)
-                }.forEach { month -> monthBuckets(month).forEach { bucket -> merged.add(bucket, range) } }
+                }.forEach { m -> monthBuckets(m).forEach { bucket -> merged.add(bucket, range) } }
+            }
+            targetMonth != null -> {
+                monthBuckets(targetMonth).forEach(merged::add)
             }
             targetYear != null -> {
                 allMonths().filter { it.year == targetYear }
-                    .forEach { month -> monthBuckets(month).forEach(merged::add) }
+                    .forEach { m -> monthBuckets(m).forEach(merged::add) }
             }
             else -> {
                 allMonths().filter { period.covers(it, today) }
-                    .forEach { month -> monthBuckets(month).forEach(merged::add) }
+                    .forEach { m -> monthBuckets(m).forEach(merged::add) }
             }
         }
         val base = merged.toSummary(period, today)
-        val result = if (targetYear != null) {
-            base.copy(label = targetYear.toString(), year = targetYear)
-        } else {
-            base
+        val result = when {
+            targetMonth != null -> {
+                val monthLabel = targetMonth.month.name.lowercase(Locale.ROOT)
+                    .replaceFirstChar { it.uppercase(Locale.ROOT) } + " ${targetMonth.year}"
+                base.copy(label = monthLabel, month = targetMonth.toString())
+            }
+            targetYear != null -> base.copy(label = targetYear.toString(), year = targetYear)
+            else -> base
         }
         result.also {
-            cached = Cached(period, targetYear, version, facts, today, it)
+            cached = Cached(period, targetYear, targetMonth, version, facts, today, it)
         }
     }
 
@@ -442,6 +464,7 @@ object ListeningStats {
         songTiers: List<Int>,
         artistTiers: List<Int>,
         year: Int? = null,
+        month: YearMonth? = null,
     ): MilestoneTimeline = withContext(Dispatchers.IO) {
         flushAndAwait()
         val today = LocalDate.now()
@@ -450,13 +473,15 @@ object ListeningStats {
             period == ReplayPeriod.THIS_YEAR -> year ?: today.year
             else -> null
         }
+        val targetMonth = if (period == ReplayPeriod.THIS_MONTH) (month ?: YearMonth.from(today)) else null
         val range = if (period.needsDayFilter()) period.range(today) else null
         val targetMonths = when {
-            range != null -> allMonths().filter { month ->
-                val start = month.atDay(1)
-                val end = month.atEndOfMonth()
+            range != null -> allMonths().filter { m ->
+                val start = m.atDay(1)
+                val end = m.atEndOfMonth()
                 !(end < range.first || start > range.second)
             }
+            targetMonth != null -> listOf(targetMonth)
             targetYear != null -> allMonths().filter { it.year == targetYear }
             else -> allMonths().filter { period.covers(it, today) }
         }
@@ -1366,6 +1391,8 @@ data class ReplaySummary(
     val since: String?,
     /** Selected archive calendar year when viewing [ReplayPeriod.ALL_TIME] or [ReplayPeriod.THIS_YEAR]. */
     val year: Int? = null,
+    /** Selected archive calendar month (`YYYY-MM`) when viewing [ReplayPeriod.THIS_MONTH]. */
+    val month: String? = null,
 ) {
     val minutes: Long get() = totalMs / 60_000
     val hours: Long get() = totalMs / 3_600_000

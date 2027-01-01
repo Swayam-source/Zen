@@ -35,6 +35,9 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.graphics.graphicsLayer
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -128,7 +131,7 @@ fun ReplayScreen(
     var showAllMilestones by rememberSaveable { mutableStateOf(false) }
     var inspectedMilestoneId by rememberSaveable { mutableStateOf<String?>(null) }
     val milestones = rememberMilestones(summary)
-    // Silently warm release-year cache, opening audio tracks, and mosaic tiles before Play your Replay.
+    // Silently warm release-year cache, opening audio tracks, mosaic tiles, and top song lyrics.
     LaunchedEffect(summary?.songs) {
         if (summary != null && !summary.isEmpty) {
             TrackReleaseYears.ensureInit(context)
@@ -137,6 +140,7 @@ fun ReplayScreen(
                 songs = summary.songs.take(6).map { it.song },
                 initialDelayMs = 0L,
             )
+            ReplayLyricsCache.warmSongs(context, summary.songs.take(3).map { it.song })
             MosaicTileCache.warm(context, summary)
         }
     }
@@ -306,16 +310,22 @@ private fun Heading(state: ReplayState, onPeriodChange: (ReplayPeriod) -> Unit, 
             fontWeight = FontWeight.W800,
             color = textColor,
         )
-        if (state.period == ReplayPeriod.ALL_TIME) {
-            AllTimeYearDropdown(
+        when (state.period) {
+            ReplayPeriod.ALL_TIME -> AllTimeYearDropdown(
                 label = subtitleText,
                 selectedYear = state.selectedYear,
                 availableYears = state.availableYears,
                 dark = dark,
                 onSelectYear = state.onSelectYear,
             )
-        } else {
-            Text(
+            ReplayPeriod.THIS_MONTH -> MonthlyArchiveDropdown(
+                label = subtitleText,
+                selectedMonth = state.selectedMonth ?: YearMonth.now(),
+                availableMonths = state.availableMonths,
+                dark = dark,
+                onSelectMonth = state.onSelectMonth,
+            )
+            else -> Text(
                 text = subtitleText,
                 style = MaterialTheme.typography.titleMedium,
                 color = textColor.copy(alpha = 0.6f),
@@ -422,6 +432,89 @@ private fun AllTimeYearDropdown(
                         onClick = {
                             expanded = false
                             onSelectYear(yr)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean inline subtitle dropdown shown ONLY on the Monthly tab so users can browse
+ * any recorded calendar month's Replay stats, milestones, and stories.
+ */
+@Composable
+private fun MonthlyArchiveDropdown(
+    label: String,
+    selectedMonth: YearMonth,
+    availableMonths: List<YearMonth>,
+    dark: Boolean,
+    onSelectMonth: (YearMonth) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val textColor = if (dark) Color.White else Color.Black
+    val menuBg = if (dark) Color(0xFF171620) else Color.White
+    val formatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
+
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = true }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium,
+                color = textColor.copy(alpha = 0.72f),
+                maxLines = 1,
+            )
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowUp,
+                contentDescription = "Choose month",
+                tint = textColor.copy(alpha = 0.56f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = if (expanded) 0f else 180f },
+            )
+        }
+
+        MaterialTheme(
+            shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(16.dp)),
+        ) {
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.background(menuBg),
+            ) {
+                availableMonths.forEach { ym ->
+                    val isSelected = ym == selectedMonth
+                    val itemText = formatter.format(ym.atDay(1))
+                        .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = itemText,
+                                fontWeight = if (isSelected) FontWeight.W800 else FontWeight.W600,
+                                color = textColor,
+                            )
+                        },
+                        trailingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = textColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            expanded = false
+                            onSelectMonth(ym)
                         },
                     )
                 }

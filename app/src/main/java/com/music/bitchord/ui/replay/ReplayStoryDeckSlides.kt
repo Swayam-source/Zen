@@ -2,6 +2,7 @@ package com.music.bitchord.ui.replay
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint as AndroidPaint
 import android.graphics.PorterDuff
@@ -57,6 +58,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -106,7 +108,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.music.bitchord.BuildConfig
 import com.music.bitchord.R
+import com.music.bitchord.data.Http
 import com.music.bitchord.data.lyrics.EmbeddedLyrics
 import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.model.CARD_ART_PX
@@ -125,13 +129,21 @@ import com.music.bitchord.data.stats.computeListeningAge
 import com.music.bitchord.ui.player.MeshPalette
 import com.music.bitchord.ui.replay.year.ReplayYear
 import com.music.bitchord.ui.theme.SFProDisplay
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Request
+import org.json.JSONArray
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle as JavaTextStyle
 import java.util.Locale
@@ -265,6 +277,234 @@ internal object MosaicTileCache {
  * Prioritizes unique lead artists + unique artwork from Top 5 first; if Top 5 is mostly one
  * artist, still selects distinct album covers from Top 5 before expanding to Top 15.
  */
+
+/**
+ * Shared in-memory cache + background prefetcher for Replay Song Reveal lyrics.
+ *
+ * Uses LrcLib's duration-independent `/api/search` endpoint first (since Replay's
+ * stored listening buckets do not carry track lengths), with [EmbeddedLyrics] and
+ * [LyricsRepository] fallbacks. Also persists the user's chosen lyric index per song
+ * so the 9:16 Share card renders the exact same quote synchronously on frame 0.
+ */
+internal object ReplayLyricsCache {
+    private const val USER_AGENT = "BitChord/${BuildConfig.VERSION_NAME}"
+    private const val RETRY_MISS_MS = 45_000L
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cache = ConcurrentHashMap<String, List<String>>()
+    private val selectedStep = ConcurrentHashMap<String, Int>()
+    private val lastMissAt = ConcurrentHashMap<String, Long>()
+    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+
+    fun linesFor(videoId: String): List<String> = cache[videoId].orEmpty()
+
+    fun selectedIndex(videoId: String): Int = selectedStep[videoId] ?: 0
+
+    fun advance(videoId: String) {
+        val size = cache[videoId]?.size ?: return
+        if (size <= 1) return
+        selectedStep[videoId] = ((selectedStep[videoId] ?: 0) + 1) % size
+        _revision.value++
+    }
+
+    fun warmSongs(context: Context, songs: List<Song>) {
+        val appCtx = context.applicationContext
+        songs.distinctBy { it.videoId }.take(5).forEach { song ->
+            ensureLoaded(appCtx, song)
+        }
+    }
+
+    fun ensureLoaded(context: Context, song: Song) {
+        val id = song.videoId
+        if (id.isBlank()) return
+        if (!cache[id].isNullOrEmpty()) return
+        val missedAt = lastMissAt[id]
+        if (missedAt != null && System.currentTimeMillis() - missedAt < RETRY_MISS_MS) return
+        if (!inFlight.add(id)) return
+
+        val appCtx = context.applicationContext
+        scope.launch {
+            try {
+                val lines = fetchBestQuotes(appCtx, song)
+                if (lines.isNotEmpty()) {
+                    cache[id] = lines
+                    lastMissAt.remove(id)
+                    _revision.value++
+                } else {
+                    lastMissAt[id] = System.currentTimeMillis()
+                }
+            } finally {
+                inFlight.remove(id)
+            }
+        }
+    }
+
+    private suspend fun fetchBestQuotes(context: Context, song: Song): List<String> {
+        // 1. Local embedded lyrics (instant, zero network)
+        val embedded = song.localUri?.let { uri ->
+            runCatching { EmbeddedLyrics.forUri(context, uri) }.getOrNull()
+        }
+        if (!embedded.isNullOrEmpty()) {
+            val quotes = selectQuotes(embedded.filter { !it.isGap }.map { it.text })
+            if (quotes.isNotEmpty()) return quotes
+        }
+
+        // 2. Fast LrcLib search (duration-independent — works for tracks of any length!)
+        val fromLrcLib = runCatching { fetchFromLrcLibSearch(song) }.getOrNull().orEmpty()
+        if (fromLrcLib.isNotEmpty()) return fromLrcLib
+
+        // 3. Fallback to the app's configured LyricsRepository providers
+        val repoLines = withTimeoutOrNull(7_000L) {
+            runCatching {
+                LyricsRepository.lyrics(
+                    videoId = song.videoId,
+                    title = song.title,
+                    artist = song.artist,
+                    durationMs = song.durationText.durationMillis().takeIf { it > 0L } ?: 0L,
+                    album = song.albumName,
+                    sources = AppSettings.lyricsSources.value,
+                    order = AppSettings.lyricsSourceOrder.value,
+                )?.lines
+            }.getOrNull()
+        }
+        if (!repoLines.isNullOrEmpty()) {
+            val quotes = selectQuotes(repoLines.filter { !it.isGap }.map { it.text })
+            if (quotes.isNotEmpty()) return quotes
+        }
+        return emptyList()
+    }
+
+    private fun fetchFromLrcLibSearch(song: Song): List<String> {
+        val leadArtist = (ListeningStats.primaryArtist(song.artist) ?: song.artist).trim()
+        val cleanTitle = cleanTitleForSearch(song.title)
+        if (cleanTitle.isBlank()) return emptyList()
+
+        val urls = buildList {
+            if (leadArtist.isNotBlank()) {
+                add(
+                    "https://lrclib.net/api/search?track_name=${Uri.encode(cleanTitle)}" +
+                        "&artist_name=${Uri.encode(leadArtist)}",
+                )
+            }
+            add("https://lrclib.net/api/search?q=${Uri.encode("$cleanTitle $leadArtist".trim())}")
+        }
+
+        val targetTitle = norm(cleanTitle)
+        val targetArtist = norm(leadArtist)
+
+        for (url in urls) {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .build()
+            val body = runCatching {
+                Http.client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) null else res.body?.string()
+                }
+            }.getOrNull() ?: continue
+
+            val arr = runCatching { JSONArray(body) }.getOrNull() ?: continue
+            if (arr.length() == 0) continue
+
+            var bestText: String? = null
+            var bestScore = -1
+            for (i in 0 until arr.length().coerceAtMost(8)) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optBoolean("instrumental", false)) continue
+                val synced = obj.optString("syncedLyrics", "").takeIf { it.isNotBlank() && it != "null" }
+                val plain = obj.optString("plainLyrics", "").takeIf { it.isNotBlank() && it != "null" }
+                val rawLyrics = synced ?: plain ?: continue
+
+                val candTitle = norm(cleanTitleForSearch(obj.optString("trackName", "")))
+                val candArtist = norm(obj.optString("artistName", ""))
+                var score = if (synced != null) 2 else 1
+                if (targetTitle.isNotEmpty() && (candTitle == targetTitle || candTitle.contains(targetTitle) || targetTitle.contains(candTitle))) {
+                    score += 5
+                }
+                if (targetArtist.isNotEmpty() && (candArtist == targetArtist || candArtist.contains(targetArtist) || targetArtist.contains(candArtist))) {
+                    score += 5
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestText = rawLyrics
+                }
+            }
+
+            if (bestText != null) {
+                val rawLines = bestText.lineSequence()
+                    .map { it.replace(TIMESTAMP_REGEX, "").trim() }
+                    .toList()
+                val quotes = selectQuotes(rawLines)
+                if (quotes.isNotEmpty()) return quotes
+            }
+        }
+        return emptyList()
+    }
+
+    /**
+     * Picks up to 8 memorable quotable lines, prioritizing repeated chorus lines
+     * and mid-track lyrics over intros/ad-libs.
+     */
+    private fun selectQuotes(rawLines: List<String>): List<String> {
+        val cleaned = rawLines
+            .map { line ->
+                line.replace(TIMESTAMP_REGEX, "")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+            }
+            .filter { line ->
+                line.isNotBlank() &&
+                    !line.startsWith("[") &&
+                    !line.endsWith("]") &&
+                    !META_LINE_REGEX.containsMatchIn(line)
+            }
+
+        if (cleaned.isEmpty()) return emptyList()
+
+        val ideal = cleaned.filter { it.length in 16..108 }
+        val pool = if (ideal.isNotEmpty()) ideal else cleaned.filter { it.length in 10..124 }
+        if (pool.isEmpty()) return emptyList()
+
+        val counts = HashMap<String, Int>()
+        pool.forEach { l ->
+            val k = l.lowercase(Locale.ROOT)
+            counts[k] = (counts[k] ?: 0) + 1
+        }
+
+        // Prioritize repeated chorus lines first, then mid-song lines (20%..80%), then the rest
+        val midStart = (pool.size * 0.20f).toInt().coerceIn(0, pool.lastIndex)
+        val midEnd = (pool.size * 0.82f).toInt().coerceIn(midStart, pool.size)
+        val midSlice = pool.subList(midStart, midEnd)
+
+        val ordered = LinkedHashMap<String, String>()
+        pool.filter { (counts[it.lowercase(Locale.ROOT)] ?: 0) >= 2 }
+            .forEach { ordered.putIfAbsent(it.lowercase(Locale.ROOT), it) }
+        midSlice.forEach { ordered.putIfAbsent(it.lowercase(Locale.ROOT), it) }
+        pool.forEach { ordered.putIfAbsent(it.lowercase(Locale.ROOT), it) }
+
+        return ordered.values.take(8).map { "“$it”" }
+    }
+
+    private fun cleanTitleForSearch(raw: String): String = raw
+        .replace(Regex("""\s*[\(\[].*?[\)\]]"""), "")
+        .replace(Regex("""\s*-\s*(remaster|deluxe|bonus|single|live|acoustic|explicit).*$""", RegexOption.IGNORE_CASE), "")
+        .substringBefore(" | ")
+        .trim()
+        .ifBlank { raw.trim() }
+
+    private fun norm(raw: String): String =
+        raw.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+
+    private val TIMESTAMP_REGEX = Regex("""^\s*(?:\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]\s*)+""")
+    private val META_LINE_REGEX = Regex(
+        """^(?:♪|♫|instrumental|intro|outro|chorus|verse|bridge|writer|composer|lyrics by)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+}
+
 internal fun pickDiverseSongs(summary: ReplaySummary, count: Int): List<Song> {
     val allSongs = summary.songs.take(20).map { it.song }
     if (allSongs.isEmpty()) return emptyList()
@@ -358,18 +598,27 @@ internal fun periodLabelsFor(summary: ReplaySummary, localizedLabel: String): Pe
             welcomeTitleTop = "Weekly",
             daysInPeriod = 7,
         )
-        ReplayPeriod.THIS_MONTH -> PeriodLabels(
-            stripYearTag = monthName.take(3).uppercase(Locale.ROOT),
-            stripReplayWord = "REPLAY",
-            stripLabel = "MONTHLY REPLAY",
-            badgeLabel = localizedLabel,
-            editionLabel = "${monthName.uppercase(Locale.ROOT)} EDITION",
-            eyebrowLabel = monthName.uppercase(Locale.ROOT),
-            posterHeading = monthName,
-            sheetLabel = localizedLabel,
-            welcomeTitleTop = monthName,
-            daysInPeriod = today.dayOfMonth.coerceAtLeast(1),
-        )
+        ReplayPeriod.THIS_MONTH -> {
+            val selectedYm = summary.month?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
+                ?: YearMonth.from(today)
+            val selMonthName = selectedYm.month.getDisplayName(JavaTextStyle.FULL, Locale.getDefault())
+            val isCurrentMonth = selectedYm == YearMonth.from(today)
+            val days = if (isCurrentMonth) today.dayOfMonth.coerceAtLeast(1) else selectedYm.lengthOfMonth()
+            val showYr = selectedYm.year != today.year
+            val headingText = if (showYr) "$selMonthName ${selectedYm.year}" else selMonthName
+            PeriodLabels(
+                stripYearTag = selMonthName.take(3).uppercase(Locale.ROOT),
+                stripReplayWord = "REPLAY",
+                stripLabel = "MONTHLY REPLAY",
+                badgeLabel = localizedLabel,
+                editionLabel = "${headingText.uppercase(Locale.ROOT)} EDITION",
+                eyebrowLabel = headingText.uppercase(Locale.ROOT),
+                posterHeading = headingText,
+                sheetLabel = localizedLabel,
+                welcomeTitleTop = selMonthName,
+                daysInPeriod = days,
+            )
+        }
         ReplayPeriod.THIS_YEAR -> {
             val days = if (year == today.year) today.dayOfYear.coerceAtLeast(1) else 365
             PeriodLabels(
@@ -2151,49 +2400,32 @@ private fun SongPosterPane(
     onTapCover: () -> Unit,
 ) {
     val context = LocalContext.current
-    var lyricLines by remember(entry.song.videoId) { mutableStateOf<List<String>>(emptyList()) }
-    var lyricStep by remember(entry.song.videoId) { mutableIntStateOf(0) }
+    val lyricsRevision by ReplayLyricsCache.revision.collectAsState()
 
     LaunchedEffect(entry.song.videoId) {
-        if (!AppSettings.syncedLyrics.value) return@LaunchedEffect
-        if (!forShare) delay(2_600L)
-        val fetched = withContext(Dispatchers.IO) {
-            withTimeoutOrNull(4_500L) {
-                runCatching {
-                    val embedded = entry.song.localUri?.let { EmbeddedLyrics.forUri(context, it) }
-                    val lines = embedded ?: LyricsRepository.lyrics(
-                        videoId = entry.song.videoId,
-                        title = entry.song.title,
-                        artist = entry.song.artist,
-                        durationMs = entry.song.durationText.durationMillis().takeIf { it > 0L } ?: 210_000L,
-                        album = entry.song.albumName,
-                        sources = AppSettings.lyricsSources.value,
-                        order = AppSettings.lyricsSourceOrder.value,
-                    )?.lines
-                    lines.orEmpty()
-                        .filter { !it.isGap && it.text.trim().length in 18..96 }
-                        .map { "“${it.text.trim()}”" }
-                        .distinct()
-                        .take(8)
-                }.getOrNull()
-            }
-        }
-        if (!fetched.isNullOrEmpty()) {
-            lyricLines = fetched
-        }
+        ReplayLyricsCache.ensureLoaded(context, entry.song)
     }
 
+    val lyricLines = remember(entry.song.videoId, lyricsRevision) {
+        ReplayLyricsCache.linesFor(entry.song.videoId)
+    }
+    val lyricStep = remember(entry.song.videoId, lyricsRevision) {
+        ReplayLyricsCache.selectedIndex(entry.song.videoId)
+    }
     val displayedLyric = lyricLines.getOrNull(lyricStep % lyricLines.size.coerceAtLeast(1))
+
+    val auraBoxSize = if (forShare) 252.dp else 286.dp
+    val coverSize = if (forShare) 222.dp else 248.dp
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = if (forShare) 12.dp else 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
-                .size(286.dp)
+                .size(auraBoxSize)
                 .drawBehind {
                     drawCircle(
                         brush = Brush.radialGradient(
@@ -2212,33 +2444,33 @@ private fun SongPosterPane(
             val shape = RoundedCornerShape(22.dp)
             Box(
                 modifier = Modifier
-                    .size(248.dp)
+                    .size(coverSize)
                     .shadow(26.dp, shape, clip = false)
                     .clip(shape)
                     .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
                     .clickable(enabled = !forShare) {
-                        if (lyricLines.size > 1) lyricStep = (lyricStep + 1) % lyricLines.size
+                        ReplayLyricsCache.advance(entry.song.videoId)
                         onTapCover()
                     },
             ) {
                 Cover(
                     url = entry.song.thumbnailUrl,
                     fallbackText = entry.song.title,
-                    size = 248.dp,
+                    size = coverSize,
                     shape = shape,
                     px = HEADER_ART_PX,
                 )
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(if (forShare) 6.dp else 8.dp))
 
         Text(
             text = entry.song.title,
             fontFamily = SFProDisplay,
             fontWeight = FontWeight.W800,
-            fontSize = 31.sp,
-            lineHeight = 33.sp,
+            fontSize = if (forShare) 29.sp else 31.sp,
+            lineHeight = if (forShare) 31.sp else 33.sp,
             letterSpacing = (-1.1).sp,
             color = Color.White,
             textAlign = TextAlign.Center,
@@ -2250,13 +2482,13 @@ private fun SongPosterPane(
             text = entry.song.artist,
             fontFamily = SFProDisplay,
             fontWeight = FontWeight.W500,
-            fontSize = 16.sp,
+            fontSize = if (forShare) 15.sp else 16.sp,
             color = Color.White.copy(alpha = 0.66f),
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(9.dp))
         Text(
             text = buildAnnotatedString {
                 withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
@@ -2273,13 +2505,13 @@ private fun SongPosterPane(
         )
 
         if (displayedLyric != null) {
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(if (forShare) 14.dp else 18.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
                     .clickable(enabled = !forShare && lyricLines.size > 1) {
-                        lyricStep = (lyricStep + 1) % lyricLines.size
+                        ReplayLyricsCache.advance(entry.song.videoId)
                     },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -2288,10 +2520,10 @@ private fun SongPosterPane(
                     text = displayedLyric,
                     fontFamily = SFProDisplay,
                     fontWeight = FontWeight.W600,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
+                    fontSize = if (forShare) 14.5.sp else 15.5.sp,
+                    lineHeight = if (forShare) 20.sp else 21.5.sp,
                     letterSpacing = (-0.2).sp,
-                    color = Color.White.copy(alpha = 0.84f),
+                    color = Color.White.copy(alpha = 0.86f),
                     textAlign = TextAlign.Center,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,

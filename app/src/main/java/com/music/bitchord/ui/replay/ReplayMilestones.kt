@@ -608,10 +608,10 @@ private const val COIN_REST_PITCH = -3f
 
 @Composable
 internal fun rememberMilestones(summary: ReplaySummary?): List<MilestoneBadge> {
-    var timeline by remember(summary?.period, summary?.year, summary?.totalMs, summary?.distinctSongs, summary?.distinctArtists) {
+    var timeline by remember(summary?.period, summary?.year, summary?.month, summary?.totalMs, summary?.distinctSongs, summary?.distinctArtists) {
         mutableStateOf(MilestoneTimeline())
     }
-    LaunchedEffect(summary?.period, summary?.year, summary?.totalMs, summary?.distinctSongs, summary?.distinctArtists) {
+    LaunchedEffect(summary?.period, summary?.year, summary?.month, summary?.totalMs, summary?.distinctSongs, summary?.distinctArtists) {
         if (summary == null || summary.isEmpty) {
             timeline = MilestoneTimeline()
             return@LaunchedEffect
@@ -622,6 +622,7 @@ internal fun rememberMilestones(summary: ReplaySummary?): List<MilestoneBadge> {
             songTiers = SONG_TIER_TARGETS,
             artistTiers = ARTIST_TIER_TARGETS,
             year = summary.year,
+            month = summary.month?.let { runCatching { java.time.YearMonth.parse(it) }.getOrNull() },
         )
     }
 

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -43,6 +44,9 @@ class ReplayState(
     val selectedYear: Int? = null,
     val availableYears: List<Int> = emptyList(),
     val onSelectYear: (Int?) -> Unit = {},
+    val selectedMonth: YearMonth? = null,
+    val availableMonths: List<YearMonth> = emptyList(),
+    val onSelectMonth: (YearMonth) -> Unit = {},
 )
 
 /**
@@ -61,54 +65,74 @@ class ReplayState(
 fun rememberReplayState(active: Boolean, pageOpen: Boolean): Pair<ReplayState, (ReplayPeriod) -> Unit> {
     var picked by rememberSaveable { mutableStateOf(ReplayPeriod.ALL_TIME) }
     var selectedYear by rememberSaveable { mutableStateOf<Int?>(null) }
+    var selectedMonthIso by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(pageOpen) {
         if (!pageOpen) {
             picked = ReplayPeriod.ALL_TIME
             selectedYear = null
+            selectedMonthIso = null
         }
     }
     val period = if (pageOpen) picked else ReplayPeriod.ALL_TIME
-    // Year-wise archive selection lives exclusively under Lifetime (All Time).
+    // Year-wise archive selection lives under Lifetime (All Time); month-wise under Monthly.
     val effectiveYear = if (pageOpen && period == ReplayPeriod.ALL_TIME) selectedYear else null
+    val effectiveMonth = if (pageOpen && period == ReplayPeriod.THIS_MONTH) {
+        selectedMonthIso?.let { runCatching { YearMonth.parse(it) }.getOrNull() } ?: YearMonth.now()
+    } else {
+        null
+    }
     var summary by remember { mutableStateOf<ReplaySummary?>(null) }
     var loading by remember { mutableStateOf(true) }
     var memberSince by remember { mutableStateOf<String?>(null) }
     var availableYears by remember { mutableStateOf<List<Int>>(listOf(LocalDate.now().year)) }
+    var availableMonths by remember { mutableStateOf<List<YearMonth>>(listOf(YearMonth.now())) }
 
     LaunchedEffect(active) {
         if (!active) return@LaunchedEffect
-        val (since, years) = withContext(Dispatchers.IO) {
+        val (since, years, monthsList) = withContext(Dispatchers.IO) {
             val months = ListeningStats.allMonths()
             val first = months.firstOrNull()?.let {
                 "%02d/%02d".format(Locale.ROOT, it.monthValue, it.year % 100)
             }
-            first to ListeningStats.availableYears()
+            Triple(first, ListeningStats.availableYears(), ListeningStats.availableMonths())
         }
         memberSince = since
         availableYears = years
+        availableMonths = monthsList
     }
-    LaunchedEffect(period, effectiveYear, active) {
+    LaunchedEffect(period, effectiveYear, effectiveMonth, active) {
         if (!active) return@LaunchedEffect
         loading = summary == null
-        summary = ListeningStats.summary(period, effectiveYear)
+        summary = ListeningStats.summary(period, effectiveYear, effectiveMonth)
         loading = false
 
         merge(ArtistFacts.revision.drop(1), ListeningStats.peerRevision.drop(1)).collectLatest {
             delay(SETTLE_MILLIS)
-            availableYears = withContext(Dispatchers.IO) { ListeningStats.availableYears() }
-            summary = ListeningStats.summary(period, effectiveYear)
+            val (years, monthsList) = withContext(Dispatchers.IO) {
+                ListeningStats.availableYears() to ListeningStats.availableMonths()
+            }
+            availableYears = years
+            availableMonths = monthsList
+            summary = ListeningStats.summary(period, effectiveYear, effectiveMonth)
         }
     }
-    val shown = summary?.takeIf { pageOpen || (it.period == period && it.year == effectiveYear) }
+    val shown = summary?.takeIf {
+        pageOpen || (it.period == period && it.year == effectiveYear && it.month == effectiveMonth?.toString())
+    }
     val onSelectYear: (Int?) -> Unit = { yr ->
         selectedYear = yr
+        selectedMonthIso = null
         picked = ReplayPeriod.ALL_TIME
+    }
+    val onSelectMonth: (YearMonth) -> Unit = { ym ->
+        selectedMonthIso = ym.toString()
+        selectedYear = null
+        picked = ReplayPeriod.THIS_MONTH
     }
     val onSelectPeriod: (ReplayPeriod) -> Unit = { next ->
         picked = next
-        if (next != ReplayPeriod.ALL_TIME) {
-            selectedYear = null
-        }
+        if (next != ReplayPeriod.ALL_TIME) selectedYear = null
+        if (next != ReplayPeriod.THIS_MONTH) selectedMonthIso = null
     }
     return ReplayState(
         period = period,
@@ -118,6 +142,9 @@ fun rememberReplayState(active: Boolean, pageOpen: Boolean): Pair<ReplayState, (
         selectedYear = effectiveYear,
         availableYears = availableYears,
         onSelectYear = onSelectYear,
+        selectedMonth = effectiveMonth,
+        availableMonths = availableMonths,
+        onSelectMonth = onSelectMonth,
     ) to onSelectPeriod
 }
 
@@ -220,9 +247,12 @@ fun ReplayPeriod.localizedTab(context: Context): String = when (this) {
 
 fun ReplaySummary.localizedLabel(context: Context): String = when (period) {
     ReplayPeriod.THIS_WEEK -> "This week"
-    ReplayPeriod.THIS_MONTH -> DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
-        .format(LocalDate.now())
-        .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+    ReplayPeriod.THIS_MONTH -> {
+        val ym = month?.let { runCatching { YearMonth.parse(it) }.getOrNull() } ?: YearMonth.now()
+        DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
+            .format(ym.atDay(1))
+            .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+    }
     ReplayPeriod.THIS_YEAR -> (year ?: LocalDate.now().year).toString()
     ReplayPeriod.ALL_TIME -> year?.toString() ?: context.getString(R.string.all_time)
 }
