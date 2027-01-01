@@ -556,6 +556,16 @@ fun ReplayStories(
     LaunchedEffect(paused, hidden, showTop20) { clipPlayer.hold(paused || hidden) }
 
     val currentIdx = pagerState.currentPage.coerceIn(0, slides.lastIndex)
+    val settledIdx = pagerState.settledPage.coerceIn(0, slides.lastIndex)
+
+    // Silently reset each slide's active sub-selection once the user has settled on another slide
+    LaunchedEffect(settledIdx) {
+        val settled = slides[settledIdx]
+        if (settled !is DeckSlide.TopArtistsCards && activeArtistIdx != 0) activeArtistIdx = 0
+        if (settled !is DeckSlide.SongRevealCarousel && activeSongIdx != 0) activeSongIdx = 0
+        if (settled !is DeckSlide.AlbumRevealCarousel && activeAlbumIdx != 0) activeAlbumIdx = 0
+        if (settled !is DeckSlide.TopGenres && activeGenreIdx != 0) activeGenreIdx = 0
+    }
     val currentSlide = slides[currentIdx]
 
     // Auto-hide HUD briefly whenever an entrance/reveal animation plays
@@ -741,11 +751,13 @@ fun ReplayStories(
         ) { pageIdx ->
             val slide = slides[pageIdx]
             val isCurrent = pageIdx == pagerState.currentPage
+            val isOffscreen = pageIdx != pagerState.currentPage && pageIdx != pagerState.settledPage
             when (slide) {
                 DeckSlide.Welcome -> WelcomeSlide(
                     summary = summary,
                     labels = labels,
                     isCurrent = isCurrent,
+                    isOffscreen = isOffscreen,
                     onSelectSong = { song -> previewOverride = song to song.thumbnailUrl },
                     onContinue = {
                         if (slides.size > 1) {
@@ -757,12 +769,15 @@ fun ReplayStories(
                     summary = summary,
                     labels = labels,
                     isCurrent = isCurrent,
+                    isOffscreen = isOffscreen,
                     onPreviewSong = { song -> previewOverride = song to song.thumbnailUrl },
                 )
                 DeckSlide.TopArtistsCards -> TopArtistsCardsSlide(
                     summary = summary,
                     labels = labels,
                     activeIndex = activeArtistIdx,
+                    isCurrent = isCurrent,
+                    isOffscreen = isOffscreen,
                     onActiveIndexChange = { activeArtistIdx = it },
                     onTapArtist = { idx ->
                         val artist = summary.artists.getOrNull(idx)
@@ -775,6 +790,7 @@ fun ReplayStories(
                     labels = labels,
                     activeIndex = activeSongIdx,
                     isCurrent = isCurrent,
+                    isOffscreen = isOffscreen,
                     replaySeed = replaySeed,
                     onActiveIndexChange = { activeSongIdx = it },
                     onTapCover = { song -> previewOverride = song to song.thumbnailUrl },
@@ -784,6 +800,7 @@ fun ReplayStories(
                     labels = labels,
                     muted = muted,
                     isCurrent = isCurrent,
+                    isOffscreen = isOffscreen,
                     onTapSong = { song -> previewOverride = song to song.thumbnailUrl },
                 )
                 DeckSlide.AlbumRevealCarousel -> AlbumFlipCarouselSlide(
@@ -791,6 +808,7 @@ fun ReplayStories(
                     labels = labels,
                     activeIndex = activeAlbumIdx,
                     isCurrent = isCurrent,
+                    isOffscreen = isOffscreen,
                     replaySeed = replaySeed,
                     onActiveIndexChange = { activeAlbumIdx = it },
                     onPreviewTrack = { song, art -> previewOverride = song to art },
@@ -799,6 +817,7 @@ fun ReplayStories(
                     summary = summary,
                     labels = labels,
                     isCurrent = isCurrent,
+                    isOffscreen = isOffscreen,
                     onPreviewAlbumTrack = { song, art -> previewOverride = song to art },
                 )
                 DeckSlide.TopGenres -> TopGenresSoundstageSlide(
@@ -816,12 +835,14 @@ fun ReplayStories(
                     summary = summary,
                     labels = labels,
                     isCurrent = isCurrent,
+                    isOffscreen = isOffscreen,
                 )
                 DeckSlide.ListeningAge -> ListeningAgeSlide(
                     summary = summary,
                     labels = labels,
                     ageProfile = ageProfile,
                     isCurrent = isCurrent,
+                    isOffscreen = isOffscreen,
                     onTapEraSong = { song -> previewOverride = song to song.thumbnailUrl },
                 )
                 DeckSlide.SummaryPoster -> SummaryPosterSlide(

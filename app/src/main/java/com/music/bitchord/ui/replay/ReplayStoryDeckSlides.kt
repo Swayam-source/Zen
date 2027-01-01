@@ -953,12 +953,16 @@ internal fun WelcomeSlide(
     summary: ReplaySummary,
     labels: PeriodLabels,
     isCurrent: Boolean,
+    isOffscreen: Boolean = false,
     onSelectSong: (Song) -> Unit,
     onContinue: () -> Unit,
 ) {
     // Picks 3 distinct covers (and distinct artists where available) from Top 5+
     val top3 = remember(summary) { pickDiverseSongs(summary, 3) }
     var order by remember(summary) { mutableStateOf(listOf(0, 1, 2)) }
+    LaunchedEffect(isOffscreen) {
+        if (isOffscreen) order = listOf(0, 1, 2)
+    }
     val motes = remember {
         val rng = Random(42)
         List(28) {
@@ -1202,11 +1206,15 @@ internal fun ListeningTimeSlide(
     labels: PeriodLabels,
     isCurrent: Boolean,
     onPreviewSong: (Song) -> Unit,
+    isOffscreen: Boolean = false,
     forShare: Boolean = false,
 ) {
     val context = LocalContext.current
     val cloudSongs = remember(summary) { pickDiverseSongs(summary, 3) }
     var unitMode by remember(summary) { mutableIntStateOf(0) }
+    LaunchedEffect(isOffscreen) {
+        if (isOffscreen && !forShare) unitMode = 0
+    }
     val totalMins = (summary.totalMs / 60_000L).coerceAtLeast(0L)
     val totalHours = summary.totalMs / 3_600_000.0
     val totalDays = summary.totalMs / 86_400_000.0
@@ -1618,6 +1626,8 @@ internal fun TopArtistsCardsSlide(
     summary: ReplaySummary,
     labels: PeriodLabels,
     activeIndex: Int,
+    isCurrent: Boolean = true,
+    isOffscreen: Boolean = false,
     onActiveIndexChange: (Int) -> Unit,
     onTapArtist: (Int) -> Unit,
 ) {
@@ -1629,9 +1639,14 @@ internal fun TopArtistsCardsSlide(
     )
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(pagerState.currentPage) {
-        if (pagerState.currentPage != activeIndex) {
+    LaunchedEffect(pagerState.currentPage, isCurrent) {
+        if (isCurrent && pagerState.currentPage != activeIndex) {
             onActiveIndexChange(pagerState.currentPage)
+        }
+    }
+    LaunchedEffect(isOffscreen) {
+        if (isOffscreen && pagerState.currentPage != 0) {
+            pagerState.scrollToPage(0)
         }
     }
 
@@ -2041,6 +2056,7 @@ internal fun SongRevealCarouselSlide(
     replaySeed: Int,
     onActiveIndexChange: (Int) -> Unit,
     onTapCover: (Song) -> Unit,
+    isOffscreen: Boolean = false,
     staticSettled: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -2052,9 +2068,14 @@ internal fun SongRevealCarouselSlide(
     )
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(pagerState.currentPage) {
-        if (!staticSettled && pagerState.currentPage != activeIndex) {
+    LaunchedEffect(pagerState.currentPage, isCurrent) {
+        if (!staticSettled && isCurrent && pagerState.currentPage != activeIndex) {
             onActiveIndexChange(pagerState.currentPage)
+        }
+    }
+    LaunchedEffect(isOffscreen) {
+        if (!staticSettled && isOffscreen && pagerState.currentPage != 0) {
+            pagerState.scrollToPage(0)
         }
     }
 
@@ -2092,19 +2113,21 @@ internal fun SongRevealCarouselSlide(
     // Arm mosaic cleanly when offscreen (isCurrent == false) or when entering / replaying.
     // Because isCurrent tracks vertical page identity ONLY, horizontal left/right swipes
     // across #1/#2/#3 NEVER reset or re-trigger the mosaic!
+    LaunchedEffect(isOffscreen, staticSettled) {
+        if (!staticSettled && isOffscreen) {
+            showMosaic = true
+            fgRevealed = false
+            fgAlpha.snapTo(0f)
+            fgScale.snapTo(0.90f)
+        }
+    }
     LaunchedEffect(isCurrent, replaySeed, staticSettled) {
         if (staticSettled) {
             showMosaic = false
             fgRevealed = true
             fgAlpha.snapTo(1f)
             fgScale.snapTo(1f)
-        } else if (!isCurrent) {
-            // Re-arm silently while off-screen so re-entering vertically shows mosaic on frame 0
-            showMosaic = true
-            fgRevealed = false
-            fgAlpha.snapTo(0f)
-            fgScale.snapTo(0.90f)
-        } else {
+        } else if (isCurrent) {
             fgAlpha.snapTo(0f)
             fgScale.snapTo(0.90f)
             fgRevealed = false
@@ -2561,11 +2584,15 @@ internal fun TopSongsBillboardSlide(
     labels: PeriodLabels,
     muted: Boolean,
     isCurrent: Boolean,
+    isOffscreen: Boolean = false,
     onTapSong: (Song) -> Unit,
 ) {
     val rows = remember(summary) { summary.songRows(5) }
     if (rows.isEmpty()) return
     var spotlightIdx by remember(summary) { mutableIntStateOf(0) }
+    LaunchedEffect(isOffscreen) {
+        if (isOffscreen && spotlightIdx != 0) spotlightIdx = 0
+    }
     val safeSpot = spotlightIdx.coerceIn(0, rows.lastIndex)
     val spot = rows[safeSpot]
     val maxMs = rows.first().ms.coerceAtLeast(1L)
@@ -2837,6 +2864,7 @@ internal fun AlbumFlipCarouselSlide(
     replaySeed: Int,
     onActiveIndexChange: (Int) -> Unit,
     onPreviewTrack: (Song, String?) -> Unit,
+    isOffscreen: Boolean = false,
     staticSettled: Boolean = false,
 ) {
     val top3 = remember(summary) { summary.albumRows(3) }
@@ -2846,10 +2874,17 @@ internal fun AlbumFlipCarouselSlide(
         pageCount = { top3.size },
     )
     val scope = rememberCoroutineScope()
+    var resetCounter by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(pagerState.currentPage) {
-        if (!staticSettled && pagerState.currentPage != activeIndex) {
+    LaunchedEffect(pagerState.currentPage, isCurrent) {
+        if (!staticSettled && isCurrent && pagerState.currentPage != activeIndex) {
             onActiveIndexChange(pagerState.currentPage)
+        }
+    }
+    LaunchedEffect(isOffscreen) {
+        if (!staticSettled && isOffscreen) {
+            if (pagerState.currentPage != 0) pagerState.scrollToPage(0)
+            resetCounter++
         }
     }
 
@@ -2943,7 +2978,7 @@ internal fun AlbumFlipCarouselSlide(
                         rank = idx + 1,
                         theme = ALBUM_THEMES[idx % ALBUM_THEMES.size],
                         labels = labels,
-                        replaySeed = if (idx == safeIdx) replaySeed else 0,
+                        replaySeed = (if (idx == safeIdx) replaySeed else 0) + resetCounter * 1_000,
                         forShare = false,
                         onPreviewTrack = onPreviewTrack,
                     )
@@ -2967,7 +3002,7 @@ private fun AlbumFlipPane(
     onPreviewTrack: (Song, String?) -> Unit,
 ) {
     var flipped by remember(album.key, replaySeed) { mutableStateOf(false) }
-    var activeTrackIdx by remember(album.key) { mutableIntStateOf(0) }
+    var activeTrackIdx by remember(album.key, replaySeed) { mutableIntStateOf(0) }
     val density = LocalDensity.current.density
 
     val entrance = remember(album.key, replaySeed) { Animatable(if (forShare) 1f else 0.86f) }
@@ -3265,6 +3300,7 @@ internal fun TopAlbumsCascadeSlide(
     summary: ReplaySummary,
     labels: PeriodLabels,
     isCurrent: Boolean,
+    isOffscreen: Boolean = false,
     onPreviewAlbumTrack: (Song, String?) -> Unit,
 ) {
     val albums = remember(summary) { summary.albumRows(5) }
@@ -3281,6 +3317,20 @@ internal fun TopAlbumsCascadeSlide(
     var fastMotion by remember { mutableStateOf(false) }
     var shuffleJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(isOffscreen) {
+        if (isOffscreen) {
+            shuffleJob?.cancel()
+            shuffleJob = null
+            activeIdx = 0
+            focusIdx = 0
+            peelIdx = -1
+            tuckIdx = -1
+            fanning = false
+            heroPop = false
+            fastMotion = false
+        }
+    }
 
     fun triggerShuffle(rawTarget: Int, dir: Int, notifyAudio: Boolean = true) {
         val n = albums.size
@@ -3339,8 +3389,8 @@ internal fun TopAlbumsCascadeSlide(
     // Run full 4-beat riffle entry shuffle (highlighting random albums before landing on #1)
     LaunchedEffect(isCurrent, summary) {
         if (isCurrent && albums.size >= 2) {
-            val target = activeIdx
-            val prev = (target + albums.size - 1) % albums.size
+            val target = 0
+            val prev = albums.lastIndex
             activeIdx = prev
             focusIdx = prev
             triggerShuffle(target, dir = -1, notifyAudio = false)
@@ -3635,13 +3685,28 @@ internal fun TopGenresSoundstageSlide(
         val sigSong = matchingArtists.firstOrNull()?.let { ReplayYear.topSongBy(summary.songs, it.title, emptySet()) }
             ?: summary.songs.getOrNull(safeIdx)?.song
             ?: summary.songs.firstOrNull()?.song
-        val songArts = matchingArtists.mapNotNull { a ->
-            ReplayYear.topSongBy(summary.songs, a.title, emptySet())?.thumbnailUrl ?: a.artworkUrl
+
+        // Strictly collect artworks ONLY from songs & artists belonging to THIS genre — never pull unrelated genres!
+        val matchingArtistKeys = matchingArtists
+            .map { (ListeningStats.primaryArtist(it.title) ?: it.title).trim().lowercase(Locale.ROOT) }
+            .toSet()
+        val matchingSongArts = summary.songs.mapNotNull { ranked ->
+            val lead = (ListeningStats.primaryArtist(ranked.song.artist) ?: ranked.song.artist)
+                .trim().lowercase(Locale.ROOT)
+            if (lead in matchingArtistKeys) ranked.song.thumbnailUrl?.takeIf { it.isNotBlank() } else null
         }.distinct()
-        val fallbackArts = summary.songs.mapNotNull { it.song.thumbnailUrl }.distinct()
-        val frontArt = songArts.getOrNull(0) ?: fallbackArts.getOrNull(safeIdx % fallbackArts.size.coerceAtLeast(1))
-        val backArt = songArts.getOrNull(1) ?: fallbackArts.getOrNull((safeIdx + 1) % fallbackArts.size.coerceAtLeast(1))
-        val countLabel = if (matchingArtists.isNotEmpty()) "${matchingArtists.size} artists" else "Top rotation"
+        val matchingArtistArts = matchingArtists.mapNotNull { it.artworkUrl?.takeIf { u -> u.isNotBlank() } }.distinct()
+        val strictlyThisGenreArts = (matchingSongArts + matchingArtistArts).distinct()
+
+        val frontArt = strictlyThisGenreArts.getOrNull(0)
+            ?: activeGenre.artworkUrl?.takeIf { it.isNotBlank() }
+            ?: sigSong?.thumbnailUrl
+        val backArt = strictlyThisGenreArts.getOrNull(1)?.takeIf { it != frontArt }
+        val countLabel = when (matchingArtists.size) {
+            0 -> "Top rotation"
+            1 -> "1 artist"
+            else -> "${matchingArtists.size} artists"
+        }
         Triple(artistNames.joinToString(", "), frontArt to backArt, (sigSong?.title ?: activeGenre.title) to countLabel)
     }
 
@@ -3771,10 +3836,11 @@ internal fun TopGenresSoundstageSlide(
 
                     Spacer(Modifier.width(12.dp))
 
-                    Box(modifier = Modifier.size(width = 94.dp, height = 80.dp)) {
-                        val backArt = genreDetails.second.second
-                        val frontArt = genreDetails.second.first
-                        if (backArt != null) {
+                    val backArt = genreDetails.second.second
+                    val frontArt = genreDetails.second.first
+                    val hasDuo = backArt != null
+                    Box(modifier = Modifier.size(width = if (hasDuo) 94.dp else 76.dp, height = 80.dp)) {
+                        if (hasDuo) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
@@ -3790,15 +3856,15 @@ internal fun TopGenresSoundstageSlide(
                         }
                         Box(
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(y = 4.dp)
-                                .graphicsLayer { rotationZ = 3f }
-                                .size(70.dp)
+                                .align(if (hasDuo) Alignment.TopEnd else Alignment.CenterEnd)
+                                .offset(y = if (hasDuo) 4.dp else 0.dp)
+                                .graphicsLayer { rotationZ = if (hasDuo) 3f else 0f }
+                                .size(if (hasDuo) 70.dp else 74.dp)
                                 .shadow(14.dp, RoundedCornerShape(13.dp), clip = false)
                                 .clip(RoundedCornerShape(13.dp))
                                 .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(13.dp)),
                         ) {
-                            Cover(frontArt, activeGenre.title, 70.dp, RoundedCornerShape(13.dp), CARD_ART_PX)
+                            Cover(frontArt, activeGenre.title, if (hasDuo) 70.dp else 74.dp, RoundedCornerShape(13.dp), CARD_ART_PX)
                         }
                     }
                 }
@@ -4014,6 +4080,7 @@ internal fun ListeningRhythmSlide(
     summary: ReplaySummary,
     labels: PeriodLabels,
     isCurrent: Boolean,
+    isOffscreen: Boolean = false,
     forShare: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -4024,6 +4091,9 @@ internal fun ListeningRhythmSlide(
     val totalHourMs = hours.sum().coerceAtLeast(1L)
     val peakHour = summary.peakHour ?: 22
     var focusHour by remember(summary) { mutableIntStateOf(peakHour) }
+    LaunchedEffect(isOffscreen, peakHour) {
+        if (isOffscreen && !forShare) focusHour = peakHour
+    }
 
     val phaseShares = remember(hours) {
         val night = (listOf(21, 22, 23, 0, 1, 2, 3).sumOf { hours[it] } * 100.0 / totalHourMs).roundToInt()
@@ -4440,6 +4510,7 @@ internal fun ListeningAgeSlide(
     ageProfile: ListeningAgeProfile?,
     isCurrent: Boolean,
     onTapEraSong: (Song) -> Unit,
+    isOffscreen: Boolean = false,
     forShare: Boolean = false,
 ) {
     val ageTarget = ageProfile?.age ?: 24
@@ -4447,9 +4518,14 @@ internal fun ListeningAgeSlide(
     val eraTitle = ageProfile?.eraTitle ?: "Modern Rotation"
     val eraDesc = ageProfile?.eraDescription ?: "Fresh releases and timeless favorites shape your personal era."
     val decades = ageProfile?.decades.orEmpty()
+    val defaultDecadeIdx = remember(ageProfile) {
+        decades.indexOfFirst { it.decade == ageProfile?.peakDecade }.takeIf { it >= 0 } ?: 0
+    }
     var selectedDecadeIdx by remember(ageProfile) {
-        val peakIdx = decades.indexOfFirst { it.decade == ageProfile?.peakDecade }.takeIf { it >= 0 } ?: 0
-        mutableIntStateOf(peakIdx)
+        mutableIntStateOf(defaultDecadeIdx)
+    }
+    LaunchedEffect(isOffscreen, defaultDecadeIdx) {
+        if (isOffscreen && !forShare) selectedDecadeIdx = defaultDecadeIdx
     }
 
     val ageAnim = remember(ageTarget) { Animatable(if (forShare) 1f else 0f) }
