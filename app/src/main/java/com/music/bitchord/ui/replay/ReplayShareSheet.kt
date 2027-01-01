@@ -107,6 +107,12 @@ fun ReplayShareSheet(
     var saved by remember(summary, page, selection) { mutableStateOf(false) }
 
     LaunchedEffect(summary, page, selection) {
+        if (targetSlide is DeckSlide.SongRevealCarousel) {
+            val targetSong = summary.songs.getOrNull(songIdx)?.song ?: summary.songs.firstOrNull()?.song
+            if (targetSong != null) {
+                ReplayLyricsCache.awaitQuotes(context, targetSong, timeoutMs = 3_200L)
+            }
+        }
         delay(SETTLE_MS)
         val captured = runCatching {
             layer.toImageBitmap().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)

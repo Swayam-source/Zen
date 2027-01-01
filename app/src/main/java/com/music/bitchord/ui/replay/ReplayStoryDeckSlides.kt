@@ -80,6 +80,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -111,8 +112,15 @@ import androidx.compose.ui.zIndex
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.R
 import com.music.bitchord.data.Http
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.music.bitchord.data.lyrics.EmbeddedLyrics
 import com.music.bitchord.data.lyrics.LyricsRepository
+import com.music.bitchord.data.lyrics.LyricsSource
+import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.ROW_ART_PX
@@ -133,6 +141,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -142,6 +152,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONObject
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -236,30 +247,42 @@ internal object ReplayShareSelection {
 }
 
 /**
- * Pre-decodes and pre-rounds up to 8 tiny 160px mosaic cover bitmaps ONCE off the main
- * thread so the 5x9 Song Search mosaic renders in a single GPU Canvas at locked 120 FPS.
+ * Pre-decodes and pre-rounds up to 10 crisp 360x360 hi-res mosaic cover bitmaps ONCE off the
+ * main thread so the 4x7 Song Search mosaic stays razor-sharp (even when zoomed to 1.68x)
+ * while rendering in a single GPU Canvas at locked 120 FPS.
  */
 internal object MosaicTileCache {
+    private const val TILE_PX = 360
+    private const val TILE_RADIUS_PX = 38f
     private val cache = ConcurrentHashMap<String, ImageBitmap>()
 
     fun get(url: String?): ImageBitmap? = url?.let { cache[it] }
 
     suspend fun warm(context: Context, summary: ReplaySummary) {
-        val urls = summary.songs.take(8).mapNotNull { it.song.thumbnailUrl }.distinct()
+        val urls = summary.songs.take(10).mapNotNull { it.song.thumbnailUrl }.distinct()
         withContext(Dispatchers.IO) {
             urls.forEach { url ->
                 if (cache.containsKey(url)) return@forEach
-                val bmp = loadBitmap(context, url) ?: return@forEach
-                val rounded = makeRoundedTile(bmp, 128, 16f)
+                val bmp = loadHiResTileBitmap(context, url) ?: return@forEach
+                val rounded = makeRoundedTile(bmp, TILE_PX, TILE_RADIUS_PX)
                 cache[url] = rounded.asImageBitmap()
             }
         }
     }
 
+    private suspend fun loadHiResTileBitmap(context: Context, url: String): Bitmap? = runCatching {
+        val request = ImageRequest.Builder(context)
+            .data(url.artworkAt(HEADER_ART_PX))
+            .allowHardware(false)
+            .build()
+        (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap()
+    }.getOrNull() ?: loadBitmap(context, url)
+
     private fun makeRoundedTile(src: Bitmap, sizePx: Int, radiusPx: Float): Bitmap {
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = AndroidCanvas(out)
         val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
+        paint.isDither = true
         val dst = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
         canvas.drawRoundRect(dst, radiusPx, radiusPx, paint)
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
@@ -273,22 +296,20 @@ internal object MosaicTileCache {
 }
 
 /**
- * Selects [count] songs with distinct album artworks for showcase stacks (Welcome & Time Cloud).
- * Prioritizes unique lead artists + unique artwork from Top 5 first; if Top 5 is mostly one
- * artist, still selects distinct album covers from Top 5 before expanding to Top 15.
- */
-
-/**
- * Shared in-memory cache + background prefetcher for Replay Song Reveal lyrics.
+ * Shared in-memory cache + multi-channel parallel prefetcher for Replay Song Reveal lyrics.
  *
- * Uses LrcLib's duration-independent `/api/search` endpoint first (since Replay's
- * stored listening buckets do not carry track lengths), with [EmbeddedLyrics] and
- * [LyricsRepository] fallbacks. Also persists the user's chosen lyric index per song
- * so the 9:16 Share card renders the exact same quote synchronously on frame 0.
+ * Races three independent channels simultaneously so lyrics work reliably on any network
+ * even when Replay buckets lack track lengths:
+ *  1. YouTube Music / SimpMusic / Genius via [LyricsRepository] (zero duration required)
+ *  2. LrcLib duration-independent `/api/search`
+ *  3. Full [LyricsRepository] backed by real track duration resolved via iTunes Search
+ *
+ * Also persists the user's tapped quote index per song and exposes [awaitQuotes] so
+ * [ReplayShareSheet] always exports the exact lyric quote cleanly.
  */
 internal object ReplayLyricsCache {
-    private const val USER_AGENT = "BitChord/${BuildConfig.VERSION_NAME}"
-    private const val RETRY_MISS_MS = 45_000L
+    private const val USER_AGENT = "BitChord/${BuildConfig.VERSION_NAME} (https://github.com/Swayam-source)"
+    private const val RETRY_MISS_MS = 20_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cache = ConcurrentHashMap<String, List<String>>()
@@ -342,39 +363,138 @@ internal object ReplayLyricsCache {
         }
     }
 
-    private suspend fun fetchBestQuotes(context: Context, song: Song): List<String> {
+    /**
+     * Returns cached quotes immediately if present, otherwise fetches (or awaits an in-flight
+     * lookup) up to [timeoutMs] so Share exports never capture an empty lyric area.
+     */
+    suspend fun awaitQuotes(context: Context, song: Song, timeoutMs: Long = 3_200L): List<String> {
+        val id = song.videoId
+        if (id.isBlank()) return emptyList()
+        cache[id]?.takeIf { it.isNotEmpty() }?.let { return it }
+
+        // Force retry if an earlier background call timed out
+        lastMissAt.remove(id)
+        ensureLoaded(context, song)
+
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            cache[id]?.takeIf { it.isNotEmpty() }?.let { return it }
+            if (id !in inFlight) break
+            delay(80L)
+        }
+        return cache[id].orEmpty()
+    }
+
+    private suspend fun fetchBestQuotes(context: Context, song: Song): List<String> = withContext(Dispatchers.IO) {
         // 1. Local embedded lyrics (instant, zero network)
         val embedded = song.localUri?.let { uri ->
             runCatching { EmbeddedLyrics.forUri(context, uri) }.getOrNull()
         }
         if (!embedded.isNullOrEmpty()) {
             val quotes = selectQuotes(embedded.filter { !it.isGap }.map { it.text })
-            if (quotes.isNotEmpty()) return quotes
+            if (quotes.isNotEmpty()) return@withContext quotes
         }
 
-        // 2. Fast LrcLib search (duration-independent — works for tracks of any length!)
-        val fromLrcLib = runCatching { fetchFromLrcLibSearch(song) }.getOrNull().orEmpty()
-        if (fromLrcLib.isNotEmpty()) return fromLrcLib
+        // 2. Parallel multi-channel race: YT Music + SimpMusic + Genius | LrcLib search | iTunes duration + LyricsRepository
+        withTimeoutOrNull(8_500L) {
+            coroutineScope {
+                val ytAndDirect = async {
+                    runCatching {
+                        val directSources = setOf(
+                            LyricsSource.YOUTUBE_MUSIC,
+                            LyricsSource.SIMP_MUSIC,
+                            LyricsSource.GENIUS,
+                        )
+                        val directOrder = listOf(
+                            LyricsSource.YOUTUBE_MUSIC,
+                            LyricsSource.SIMP_MUSIC,
+                            LyricsSource.GENIUS,
+                        )
+                        val lines = LyricsRepository.lyrics(
+                            videoId = song.videoId,
+                            title = song.title,
+                            artist = song.artist,
+                            durationMs = song.durationText.durationMillis().takeIf { it > 0L } ?: 0L,
+                            album = song.albumName,
+                            sources = directSources,
+                            order = directOrder,
+                        )?.lines.orEmpty()
+                        selectQuotes(lines.filter { !it.isGap }.map { it.text })
+                    }.getOrNull().orEmpty()
+                }
 
-        // 3. Fallback to the app's configured LyricsRepository providers
-        val repoLines = withTimeoutOrNull(7_000L) {
-            runCatching {
-                LyricsRepository.lyrics(
-                    videoId = song.videoId,
-                    title = song.title,
-                    artist = song.artist,
-                    durationMs = song.durationText.durationMillis().takeIf { it > 0L } ?: 0L,
-                    album = song.albumName,
-                    sources = AppSettings.lyricsSources.value,
-                    order = AppSettings.lyricsSourceOrder.value,
-                )?.lines
-            }.getOrNull()
+                val lrcSearch = async {
+                    runCatching { fetchFromLrcLibSearch(song) }.getOrNull().orEmpty()
+                }
+
+                val timedRepo = async {
+                    runCatching {
+                        val knownDur = song.durationText.durationMillis().takeIf { it > 0L }
+                            ?: resolveDurationViaItunes(song)
+                            ?: 0L
+                        if (knownDur <= 0L) return@runCatching emptyList()
+                        val sources = AppSettings.lyricsSources.value
+                            .ifEmpty { LyricsSource.entries.toSet() }
+                        val order = AppSettings.lyricsSourceOrder.value
+                            .ifEmpty { LyricsSource.entries }
+                        val lines = LyricsRepository.lyrics(
+                            videoId = song.videoId,
+                            title = song.title,
+                            artist = song.artist,
+                            durationMs = knownDur,
+                            album = song.albumName,
+                            sources = sources,
+                            order = order,
+                        )?.lines.orEmpty()
+                        selectQuotes(lines.filter { !it.isGap }.map { it.text })
+                    }.getOrNull().orEmpty()
+                }
+
+                val fromLrc = lrcSearch.await()
+                if (fromLrc.isNotEmpty()) {
+                    ytAndDirect.cancel()
+                    timedRepo.cancel()
+                    return@coroutineScope fromLrc
+                }
+                val fromYt = ytAndDirect.await()
+                if (fromYt.isNotEmpty()) {
+                    timedRepo.cancel()
+                    return@coroutineScope fromYt
+                }
+                timedRepo.await()
+            }
+        }.orEmpty()
+    }
+
+    private fun resolveDurationViaItunes(song: Song): Long? {
+        val leadArtist = (ListeningStats.primaryArtist(song.artist) ?: song.artist).trim()
+        val cleanTitle = cleanTitleForSearch(song.title)
+        val term = "$cleanTitle $leadArtist".trim()
+        if (term.isBlank()) return null
+
+        val url = "https://itunes.apple.com/search?term=${Uri.encode(term)}&entity=song&limit=5"
+        val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        val body = runCatching {
+            Http.client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) null else res.body?.string()
+            }
+        }.getOrNull() ?: return null
+
+        val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return null
+        val targetTitle = norm(cleanTitle)
+        val targetArtist = norm(leadArtist)
+        var fallbackMs: Long? = null
+        for (i in 0 until results.length()) {
+            val obj = results.optJSONObject(i) ?: continue
+            val ms = obj.optLong("trackTimeMillis", 0L).takeIf { it > 30_000L } ?: continue
+            if (fallbackMs == null) fallbackMs = ms
+            val cTitle = norm(cleanTitleForSearch(obj.optString("trackName", "")))
+            val cArtist = norm(obj.optString("artistName", ""))
+            val tOk = targetTitle.isNotEmpty() && (cTitle == targetTitle || cTitle.contains(targetTitle) || targetTitle.contains(cTitle))
+            val aOk = targetArtist.isNotEmpty() && (cArtist == targetArtist || cArtist.contains(targetArtist) || targetArtist.contains(cArtist))
+            if (tOk && aOk) return ms
         }
-        if (!repoLines.isNullOrEmpty()) {
-            val quotes = selectQuotes(repoLines.filter { !it.isGap }.map { it.text })
-            if (quotes.isNotEmpty()) return quotes
-        }
-        return emptyList()
+        return fallbackMs
     }
 
     private fun fetchFromLrcLibSearch(song: Song): List<String> {
@@ -399,6 +519,7 @@ internal object ReplayLyricsCache {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
                 .build()
             val body = runCatching {
                 Http.client.newCall(req).execute().use { res ->
@@ -474,7 +595,6 @@ internal object ReplayLyricsCache {
             counts[k] = (counts[k] ?: 0) + 1
         }
 
-        // Prioritize repeated chorus lines first, then mid-song lines (20%..80%), then the rest
         val midStart = (pool.size * 0.20f).toInt().coerceIn(0, pool.lastIndex)
         val midEnd = (pool.size * 0.82f).toInt().coerceIn(midStart, pool.size)
         val midSlice = pool.subList(midStart, midEnd)
@@ -2371,6 +2491,7 @@ private fun SongMosaicRevealLayer(
                     dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
                     dstSize = IntSize(dw.roundToInt().coerceAtLeast(1), dh.roundToInt().coerceAtLeast(1)),
                     alpha = a,
+                    filterQuality = FilterQuality.High,
                 )
             } else {
                 drawRoundRect(
@@ -4727,7 +4848,7 @@ internal fun ListeningAgeSlide(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// SLIDE 10: SUMMARY POSTER (ORIGINAL WARM GOLD-CRIMSON — KEPT 100% INTACT!)
+// SLIDE 10: SUMMARY POSTER — APPLE MUSIC OLED BLACK + VIBRANT EDGE AURORA
 // ═══════════════════════════════════════════════════════════════════════════
 
 @Composable
@@ -4740,32 +4861,85 @@ internal fun SummaryPosterSlide(
     val topArtists = remember(summary) { summary.artistRows(3) }
     val topSongs = remember(summary) { summary.songRows(3) }
     val topAlbums = remember(summary) { summary.albumRows(3) }
-    val topGenre = remember(summary) { resolvedGenresFor(summary).firstOrNull()?.title }
-        ?.replaceFirstChar { it.titlecase(Locale.getDefault()) }
+
+    val leadArtist = topArtists.firstOrNull()
+    val leadSong = topSongs.firstOrNull()
+    // Avoid stacking two identical squares when #1 Song and #1 Album share the exact same cover
+    val displayAlbum = remember(topAlbums, leadSong) {
+        val songArt = leadSong?.artworkUrl?.trim().orEmpty()
+        topAlbums.firstOrNull { !it.artworkUrl.isNullOrBlank() && it.artworkUrl.trim() != songArt }
+            ?: topAlbums.firstOrNull()
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .twilightBackdrop(
-                topColor = Color(0xFF2D1407),
-                midColor = Color(0xFF1C0B05),
-                bottomColor = Color(0xFF0F0503),
-                bloomA = Triple(Offset(0.14f, 0.12f), 0.72f, Color(0xFFF5B800).copy(alpha = 0.42f)),
-                bloomB = Triple(Offset(0.92f, 0.28f), 0.70f, Color(0xFFC82333).copy(alpha = 0.52f)),
-                bloomC = Triple(Offset(0.28f, 0.58f), 0.74f, Color(0xFFE87A1E).copy(alpha = 0.34f)),
-            ),
+            .background(Color.Black)
+            .drawBehind {
+                // Pitch-black OLED canvas with Apple Music luminous golden-crimson edge aurora
+                drawRect(Color.Black)
+
+                fun glow(cx: Float, cy: Float, rFrac: Float, vararg stops: Pair<Float, Color>) {
+                    val center = Offset(size.width * cx, size.height * cy)
+                    val radius = maxOf(size.width, size.height) * rFrac
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colorStops = stops,
+                            center = center,
+                            radius = radius,
+                        ),
+                        radius = radius,
+                        center = center,
+                    )
+                }
+
+                // Bright golden-amber crest across the top edge
+                glow(
+                    0.36f, -0.04f, 0.56f,
+                    0.00f to Color(0xFFF6B800).copy(alpha = 0.88f),
+                    0.34f to Color(0xFFE07D00).copy(alpha = 0.44f),
+                    0.66f to Color(0xFF7A1C14).copy(alpha = 0.14f),
+                    1.00f to Color.Transparent,
+                )
+                // Vivid crimson-rose sweep hugging the upper-left edge
+                glow(
+                    -0.10f, 0.20f, 0.46f,
+                    0.00f to Color(0xFFE02B38).copy(alpha = 0.78f),
+                    0.42f to Color(0xFF9C192C).copy(alpha = 0.30f),
+                    0.78f to Color(0xFF3E0914).copy(alpha = 0.08f),
+                    1.00f to Color.Transparent,
+                )
+                // Warm amber rim peeking behind the right edge of the artist circle
+                glow(
+                    1.08f, 0.28f, 0.36f,
+                    0.00f to Color(0xFFE87A1E).copy(alpha = 0.62f),
+                    0.46f to Color(0xFF9C3812).copy(alpha = 0.20f),
+                    1.00f to Color.Transparent,
+                )
+                // Luminous golden glow tucked at the bottom-right corner
+                glow(
+                    0.96f, 1.02f, 0.34f,
+                    0.00f to Color(0xFFF5A600).copy(alpha = 0.72f),
+                    0.45f to Color(0xFFB8520E).copy(alpha = 0.24f),
+                    1.00f to Color.Transparent,
+                )
+            },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
                 .padding(
-                    top = if (forShare) 30.dp else 64.dp,
-                    bottom = if (forShare) 24.dp else 92.dp,
+                    top = if (forShare) 32.dp else 62.dp,
+                    bottom = if (forShare) 16.dp else 84.dp,
                 ),
-            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
+            // Top Apple Music-style Replay | zen header + centered hero year/period + minutes
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+            ) {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -4775,16 +4949,19 @@ internal fun SummaryPosterSlide(
                         text = "Replay",
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W800,
-                        fontSize = 23.sp,
+                        fontSize = 22.sp,
                         letterSpacing = (-0.5).sp,
                         color = Color.White,
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_logo),
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(width = 24.dp, height = 16.dp),
+                            modifier = Modifier.size(width = 22.dp, height = 15.dp),
                         )
                         Text(
                             text = "zen",
@@ -4796,47 +4973,44 @@ internal fun SummaryPosterSlide(
                         )
                     }
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = labels.posterHeading,
-                    fontFamily = ReplayHeavyFont,
-                    fontWeight = FontWeight.W900,
-                    fontSize = 34.sp,
-                    letterSpacing = (-1.1).sp,
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W800,
+                    fontSize = 36.sp,
+                    letterSpacing = (-0.9).sp,
                     color = Color.White,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    text = buildString {
-                        append("${formatMinutes(summary.totalMs)} minutes")
-                        if (topGenre != null) {
-                            append("  ·  ")
-                            append(topGenre)
-                        }
-                    },
+                    text = "${formatMinutes(summary.totalMs)} minutes",
                     fontFamily = SFProDisplay,
                     fontWeight = FontWeight.W600,
-                    fontSize = 14.sp,
-                    color = Color.White.copy(alpha = 0.68f),
+                    fontSize = 15.sp,
+                    letterSpacing = (-0.2).sp,
+                    color = Color(0xFF9C9CA6),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
-            Row(
+            Spacer(Modifier.height(10.dp))
+
+            // Main split stage: crisp editorial Top 3 lists on left, oversized edge-bleed covers on right
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .padding(start = 22.dp, top = 6.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .fillMaxWidth(),
             ) {
                 Column(
                     modifier = Modifier
-                        .weight(1.08f)
+                        .align(Alignment.CenterStart)
+                        .fillMaxWidth(0.56f)
                         .fillMaxHeight()
-                        .padding(end = 8.dp),
+                        .padding(start = 24.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     if (topArtists.isNotEmpty()) {
@@ -4850,62 +5024,60 @@ internal fun SummaryPosterSlide(
                     }
                 }
 
-                Box(
+                // Oversized Apple Music-style right artwork stack bleeding cleanly off the right edge
+                val circleSize = if (forShare) 168.dp else 174.dp
+                val squareSize = if (forShare) 174.dp else 178.dp
+                Column(
                     modifier = Modifier
-                        .weight(0.92f)
-                        .fillMaxHeight(),
-                    contentAlignment = Alignment.CenterEnd,
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 18.dp, y = if (forShare) 8.dp else 0.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Column(
-                        modifier = Modifier.offset(x = 14.dp),
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        val leadArtist = topArtists.firstOrNull()
-                        val leadSong = topSongs.firstOrNull()
-                        val leadAlbum = topAlbums.firstOrNull()
-
-                        if (leadArtist != null) {
-                            Box(
-                                modifier = Modifier
-                                    .zIndex(3f)
-                                    .offset(x = (-4).dp, y = 16.dp)
-                                    .size(134.dp)
-                                    .shadow(24.dp, CircleShape, clip = false)
-                                    .clip(CircleShape)
-                                    .border(1.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                                    .clickable(enabled = !forShare) {
-                                        ReplayYear.topSongBy(summary.songs, leadArtist.title, emptySet())?.let(onPreviewSong)
-                                    },
-                            ) {
-                                Cover(leadArtist.artworkUrl, leadArtist.title, 134.dp, CircleShape, CARD_ART_PX)
-                            }
+                    if (leadArtist != null) {
+                        Box(
+                            modifier = Modifier
+                                .zIndex(3f)
+                                .offset(x = 2.dp, y = 24.dp)
+                                .size(circleSize)
+                                .shadow(28.dp, CircleShape, clip = false)
+                                .clip(CircleShape)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                                .clickable(enabled = !forShare) {
+                                    ReplayYear.topSongBy(summary.songs, leadArtist.title, emptySet())?.let(onPreviewSong)
+                                },
+                        ) {
+                            Cover(leadArtist.artworkUrl, leadArtist.title, circleSize, CircleShape, HEADER_ART_PX)
                         }
-                        if (leadSong != null) {
-                            Box(
-                                modifier = Modifier
-                                    .zIndex(2f)
-                                    .size(138.dp)
-                                    .shadow(24.dp, RoundedCornerShape(16.dp), clip = false)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable(enabled = !forShare) {
-                                        summary.songs.firstOrNull()?.song?.let(onPreviewSong)
-                                    },
-                            ) {
-                                Cover(leadSong.artworkUrl, leadSong.title, 138.dp, RoundedCornerShape(16.dp), CARD_ART_PX)
-                            }
+                    }
+                    if (leadSong != null) {
+                        val songShape = RoundedCornerShape(14.dp)
+                        Box(
+                            modifier = Modifier
+                                .zIndex(2f)
+                                .size(squareSize)
+                                .shadow(28.dp, songShape, clip = false)
+                                .clip(songShape)
+                                .border(0.8.dp, Color.White.copy(alpha = 0.10f), songShape)
+                                .clickable(enabled = !forShare) {
+                                    summary.songs.firstOrNull()?.song?.let(onPreviewSong)
+                                },
+                        ) {
+                            Cover(leadSong.artworkUrl, leadSong.title, squareSize, songShape, HEADER_ART_PX)
                         }
-                        if (leadAlbum != null) {
-                            Box(
-                                modifier = Modifier
-                                    .zIndex(1f)
-                                    .offset(y = (-12).dp)
-                                    .size(138.dp)
-                                    .shadow(22.dp, RoundedCornerShape(16.dp), clip = false)
-                                    .clip(RoundedCornerShape(16.dp)),
-                            ) {
-                                Cover(leadAlbum.artworkUrl, leadAlbum.title, 138.dp, RoundedCornerShape(16.dp), CARD_ART_PX)
-                            }
+                    }
+                    if (displayAlbum != null) {
+                        val albumShape = RoundedCornerShape(14.dp)
+                        Box(
+                            modifier = Modifier
+                                .zIndex(1f)
+                                .offset(y = (-6).dp)
+                                .size(squareSize)
+                                .shadow(24.dp, albumShape, clip = false)
+                                .clip(albumShape)
+                                .border(0.8.dp, Color.White.copy(alpha = 0.10f), albumShape),
+                        ) {
+                            Cover(displayAlbum.artworkUrl, displayAlbum.title, squareSize, albumShape, HEADER_ART_PX)
                         }
                     }
                 }
@@ -4916,13 +5088,13 @@ internal fun SummaryPosterSlide(
 
 @Composable
 private fun PosterListBlock(title: String, rows: List<ReplayRow>, showSubtitle: Boolean) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = title,
             fontFamily = SFProDisplay,
             fontWeight = FontWeight.W800,
-            fontSize = 17.sp,
-            letterSpacing = (-0.4).sp,
+            fontSize = 19.sp,
+            letterSpacing = (-0.45).sp,
             color = Color.White,
         )
         rows.forEach { row ->
@@ -4930,18 +5102,19 @@ private fun PosterListBlock(title: String, rows: List<ReplayRow>, showSubtitle: 
                 Text(
                     text = "${row.rank}",
                     fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W500,
-                    fontSize = 13.sp,
-                    color = Color.White.copy(alpha = 0.46f),
-                    modifier = Modifier.width(12.dp),
+                    fontWeight = FontWeight.W600,
+                    fontSize = 13.5.sp,
+                    color = Color(0xFF7D7D87),
+                    modifier = Modifier.width(14.dp),
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = row.title,
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W700,
-                        fontSize = 13.sp,
-                        lineHeight = 15.5.sp,
+                        fontSize = 14.sp,
+                        lineHeight = 16.5.sp,
+                        letterSpacing = (-0.2).sp,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -4950,10 +5123,10 @@ private fun PosterListBlock(title: String, rows: List<ReplayRow>, showSubtitle: 
                         Text(
                             text = row.subtitle,
                             fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W400,
-                            fontSize = 11.5.sp,
-                            lineHeight = 14.5.sp,
-                            color = Color.White.copy(alpha = 0.58f),
+                            fontWeight = FontWeight.W500,
+                            fontSize = 12.5.sp,
+                            lineHeight = 15.5.sp,
+                            color = Color(0xFF8E8E98),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
