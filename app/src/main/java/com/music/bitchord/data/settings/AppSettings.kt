@@ -624,7 +624,7 @@ object AppSettings {
      * lookup is skipped entirely — there is no hosted default.
      */
     val signatureApiEnabled = MutableStateFlow(true)
-    val signatureApiUrl = MutableStateFlow("https://artistsignature.velixir.run")
+    val signatureApiUrl = MutableStateFlow(DEFAULT_SIGNATURE_API_URL)
 
     /**
      * Blows the player's cover art out to a full-bleed banner running off the
@@ -1155,8 +1155,11 @@ object AppSettings {
         spotifyCanvasAutoHide.value = prefs.getBoolean(KEY_SPOTIFY_CANVAS_AUTO_HIDE, true)
         prioritizeSpotifyCanvas.value = prefs.getBoolean(KEY_PRIORITIZE_SPOTIFY_CANVAS, false)
         updateEffectiveSpotifyCanvasSettings()
+        migrateSignatureApiUrl()
         signatureApiEnabled.value = prefs.getBoolean(KEY_SIGNATURE_API_ENABLED, true)
-        signatureApiUrl.value = normalizeSignatureApiUrl(prefs.getString(KEY_SIGNATURE_API_URL, "https://artistsignature.velixir.run").orEmpty())
+        signatureApiUrl.value = normalizeSignatureApiUrl(
+            prefs.getString(KEY_SIGNATURE_API_URL, DEFAULT_SIGNATURE_API_URL).orEmpty(),
+        )
         fullBleedArtwork.value = prefs.getBoolean(KEY_FULL_BLEED_ARTWORK, false)
         fullBleedDetailArtwork.value = prefs.getBoolean(KEY_FULL_BLEED_DETAIL_ARTWORK, false)
         showTotalDuration.value = prefs.getBoolean(KEY_SHOW_TOTAL_DURATION, false)
@@ -1300,6 +1303,22 @@ object AppSettings {
      * derivation because there was nowhere else to say "not on mobile data",
      * and [wifiOnlyDownloads] is now where that is said.
      */
+    /**
+     * One-time migration to the Reverhost artist-signature API. Runs once on
+     * fresh installs and on existing installs updating to this build: fills the
+     * URL when empty, overwrites any previous URL, enables the toggle, and clears
+     * cached signatures. Subsequent manual edits by the user are preserved.
+     */
+    private fun migrateSignatureApiUrl() {
+        if (prefs.getInt(KEY_SIGNATURE_API_MIGRATION, 0) >= SIGNATURE_API_MIGRATION_VERSION) return
+        prefs.edit()
+            .putString(KEY_SIGNATURE_API_URL, DEFAULT_SIGNATURE_API_URL)
+            .putBoolean(KEY_SIGNATURE_API_ENABLED, true)
+            .putInt(KEY_SIGNATURE_API_MIGRATION, SIGNATURE_API_MIGRATION_VERSION)
+            .apply()
+        com.music.bitchord.data.canvas.ArtistSignatureRepository.clear()
+    }
+
     private fun migrateDownloadQuality() {
         if (prefs.contains(KEY_QUALITY_DOWNLOAD)) return
         // Was derived from the old `losslessAudio` switch, which defaulted to
@@ -2496,8 +2515,12 @@ object AppSettings {
     private const val KEY_DISABLE_SPOTIFY_CANVAS = "disable_spotify_canvas"
     private const val KEY_SPOTIFY_CANVAS_AUTO_HIDE = "spotify_canvas_auto_hide"
     private const val KEY_PRIORITIZE_SPOTIFY_CANVAS = "prioritize_spotify_canvas"
+    const val DEFAULT_SIGNATURE_API_URL = "https://artist-signatures-a216df2b.reverhost.com"
+    private const val SIGNATURE_API_MIGRATION_VERSION = 1
+
     private const val KEY_SIGNATURE_API_ENABLED = "signature_api_enabled"
     private const val KEY_SIGNATURE_API_URL = "signature_api_url"
+    private const val KEY_SIGNATURE_API_MIGRATION = "signature_api_url_migration"
     private const val KEY_FULL_BLEED_ARTWORK = "full_bleed_artwork"
     private const val KEY_FULL_BLEED_DETAIL_ARTWORK = "full_bleed_detail_artwork"
     private const val KEY_SHOW_TOTAL_DURATION = "show_total_duration"

@@ -37,7 +37,9 @@ import {
  */
 
 /** Empty only in a dev build run without VITE_PARTY_SERVER_URL; parties then need a custom server. */
-export const DEFAULT_SERVER = sanitizeServerUrl(config.partyServerUrl) ?? '';
+const BUILTIN_PARTY_SERVER = 'https://bitchord-listen-together-10gm.onrender.com';
+export const DEFAULT_SERVER =
+  sanitizeServerUrl(BUILTIN_PARTY_SERVER) ?? sanitizeServerUrl(config.partyServerUrl) ?? '';
 export const MAX_UPCOMING = 25;
 const PING_INTERVAL_MS = 15_000;
 const REPORT_INTERVAL_MS = 10_000;
@@ -106,13 +108,32 @@ export class PartyError extends Error {
 
 const SETTINGS_KEY = 'zen:party';
 const SESSION_KEY = 'zen:party-session';
+const SERVER_MIGRATION_KEY = 'zen:party-server-migration';
+const SERVER_MIGRATION_VERSION = '1';
 
 interface Settings {
   customServer: string;
   nickname: string;
 }
 
+function migratePartyServerOnce(): void {
+  try {
+    if (localStorage.getItem(SERVER_MIGRATION_KEY) === SERVER_MIGRATION_VERSION) return;
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<Settings>;
+      if (parsed.customServer) {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...parsed, customServer: '' }));
+      }
+    }
+    localStorage.setItem(SERVER_MIGRATION_KEY, SERVER_MIGRATION_VERSION);
+  } catch {
+    // Ignore storage errors (private mode / non-browser test runners).
+  }
+}
+
 export function partySettings(): Settings {
+  migratePartyServerOnce();
   try {
     return { customServer: '', nickname: '', ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>) };
   } catch {
@@ -121,6 +142,11 @@ export function partySettings(): Settings {
 }
 
 export function savePartySettings(change: Partial<Settings>): void {
+  try {
+    localStorage.setItem(SERVER_MIGRATION_KEY, SERVER_MIGRATION_VERSION);
+  } catch {
+    // Ignore storage errors.
+  }
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...partySettings(), ...change }));
 }
 

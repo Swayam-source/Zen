@@ -366,9 +366,11 @@ object ListenTogether {
      * The default party server this build ships pointed at, from `LISTEN_TOGETHER_SERVER`
      * in `local.properties` or build environment.
      */
-    val defaultServer: String = when (val res = parseAndNormalizeServerUrl(BuildConfig.LISTEN_TOGETHER_SERVER)) {
+    private const val BUILTIN_LISTEN_TOGETHER_SERVER = "https://bitchord-listen-together-10gm.onrender.com"
+
+    val defaultServer: String = when (val res = parseAndNormalizeServerUrl(BUILTIN_LISTEN_TOGETHER_SERVER)) {
         is ServerUrlValidationResult.Valid -> res.normalizedUrl
-        is ServerUrlValidationResult.Invalid -> error("Invalid BuildConfig.LISTEN_TOGETHER_SERVER: ${BuildConfig.LISTEN_TOGETHER_SERVER}")
+        is ServerUrlValidationResult.Invalid -> error("Invalid BUILTIN_LISTEN_TOGETHER_SERVER: $BUILTIN_LISTEN_TOGETHER_SERVER")
     }
 
     /**
@@ -661,6 +663,12 @@ object ListenTogether {
 
     fun init(context: Context) {
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getInt(KEY_SERVER_MIGRATION, 0) < SERVER_MIGRATION_VERSION) {
+            prefs.edit()
+                .remove(KEY_SERVER)
+                .putInt(KEY_SERVER_MIGRATION, SERVER_MIGRATION_VERSION)
+                .apply()
+        }
         val rawSaved = prefs.getString(KEY_SERVER, null)?.trim().orEmpty()
         val normalizedSaved = when (val res = parseAndNormalizeServerUrl(rawSaved)) {
             is ServerUrlValidationResult.Valid -> res.normalizedUrl
@@ -746,7 +754,10 @@ object ListenTogether {
             "setCustomServerUrl accepts only canonical URLs produced by parseAndNormalizeServerUrl"
         }
 
-        prefs.edit().putString(KEY_SERVER, normalizedUrl).apply()
+        prefs.edit()
+            .putString(KEY_SERVER, normalizedUrl)
+            .putInt(KEY_SERVER_MIGRATION, SERVER_MIGRATION_VERSION)
+            .apply()
         _customServer.value = normalizedUrl
 
         val (job, _) = resolutionMutex.withLock {
@@ -1695,6 +1706,8 @@ object ListenTogether {
     private const val TAG = "ListenTogether"
     private const val PREFS = "bitchord_listen_together"
     private const val KEY_SERVER = "server_url"
+    private const val KEY_SERVER_MIGRATION = "server_url_migration"
+    private const val SERVER_MIGRATION_VERSION = 1
 
     /** What a redacted address reads as. Not a hostname, so it cannot be resolved back. */
     private const val SERVER_PLACEHOLDER = "<party server>"
