@@ -105,6 +105,7 @@ object ListeningStats {
 
     private class Cached(
         val period: ReplayPeriod,
+        val year: Int?,
         val version: Long,
         val facts: Int,
         val day: LocalDate,
@@ -329,31 +330,24 @@ object ListeningStats {
      * files, and the one being written to is flushed first so that the page
      * agrees with what has just been playing.
      */
-    suspend fun summary(period: ReplayPeriod): ReplaySummary = withContext(Dispatchers.IO) {
+    /** Every calendar year with recorded listening (plus the current year), newest first. */
+    fun availableYears(): List<Int> =
+        (allMonths().map { it.year } + LocalDate.now().year).distinct().sortedDescending()
+
+    suspend fun summary(period: ReplayPeriod, year: Int? = null): ReplaySummary = withContext(Dispatchers.IO) {
         flushAndAwait()
         val today = LocalDate.now()
+        val targetYear = if (period == ReplayPeriod.THIS_YEAR) (year ?: today.year) else null
         val facts = ArtistFacts.revision.value
-        // Every input to the merge, so the cache cannot be stale: which months
-        // are on disk and what is in them ([version]), what is known about the
-        // artists in them, which period was asked for, and — because "this
-        // month" and "this year" are relative — what day it is. Opening the
-        // Library tab asks for this, so it is asked often and usually for an
-        // answer that has not changed.
         cached?.takeIf {
-            it.period == period && it.version == version && it.facts == facts && it.day == today
+            it.period == period && it.year == targetYear && it.version == version && it.facts == facts && it.day == today
         }?.let { return@withContext it.summary }
 
         val merged = MergedBucket()
-        // This device's month first, then every other device's copy of it —
-        // see [PeerListening]. Each is a separate sum of separate plays, so
-        // adding them is the whole of the merge. Own first so that where two
-        // entries fold into one row (a local file, say), the id that survives
-        // is one this phone can open.
         fun monthBuckets(month: YearMonth): List<StoredBucket> =
             listOfNotNull(read(month.toString())) + PeerListening.buckets(month.toString())
         when {
             period.needsDayFilter() -> {
-                // Week may span two months: read both, filter by day.
                 val range = period.range(today)!!
                 allMonths().filter { month ->
                     val start = month.atDay(1)
@@ -361,13 +355,23 @@ object ListeningStats {
                     !(end < range.first || start > range.second)
                 }.forEach { month -> monthBuckets(month).forEach { bucket -> merged.add(bucket, range) } }
             }
+            targetYear != null -> {
+                allMonths().filter { it.year == targetYear }
+                    .forEach { month -> monthBuckets(month).forEach(merged::add) }
+            }
             else -> {
                 allMonths().filter { period.covers(it, today) }
                     .forEach { month -> monthBuckets(month).forEach(merged::add) }
             }
         }
-        merged.toSummary(period, today).also {
-            cached = Cached(period, version, facts, today, it)
+        val base = merged.toSummary(period, today)
+        val result = if (targetYear != null) {
+            base.copy(label = targetYear.toString(), year = targetYear)
+        } else {
+            base
+        }
+        result.also {
+            cached = Cached(period, targetYear, version, facts, today, it)
         }
     }
 
@@ -433,9 +437,11 @@ object ListeningStats {
         minuteTiers: List<Int>,
         songTiers: List<Int>,
         artistTiers: List<Int>,
+        year: Int? = null,
     ): MilestoneTimeline = withContext(Dispatchers.IO) {
         flushAndAwait()
         val today = LocalDate.now()
+        val targetYear = if (period == ReplayPeriod.THIS_YEAR) (year ?: today.year) else null
         val range = if (period.needsDayFilter()) period.range(today) else null
         val targetMonths = when {
             range != null -> allMonths().filter { month ->
@@ -443,6 +449,7 @@ object ListeningStats {
                 val end = month.atEndOfMonth()
                 !(end < range.first || start > range.second)
             }
+            targetYear != null -> allMonths().filter { it.year == targetYear }
             else -> allMonths().filter { period.covers(it, today) }
         }
 
@@ -1349,6 +1356,8 @@ data class ReplaySummary(
     val distinctAlbums: Int,
     /** The earliest month with anything in it, `YYYY-MM`. */
     val since: String?,
+    /** Selected archive calendar year when viewing [ReplayPeriod.THIS_YEAR]. */
+    val year: Int? = null,
 ) {
     val minutes: Long get() = totalMs / 60_000
     val hours: Long get() = totalMs / 3_600_000

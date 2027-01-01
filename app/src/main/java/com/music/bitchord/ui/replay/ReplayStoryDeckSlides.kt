@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.replay
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -16,11 +17,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,14 +43,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,20 +65,26 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,33 +93,36 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import androidx.core.graphics.ColorUtils
-import coil3.compose.AsyncImage
 import com.music.bitchord.R
+import com.music.bitchord.data.lyrics.EmbeddedLyrics
+import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
-import com.music.bitchord.data.model.artworkAt
+import com.music.bitchord.data.model.durationMillis
+import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.stats.ArtistFacts
-import com.music.bitchord.data.stats.ReplayPeriod
 import com.music.bitchord.data.stats.ListeningAgeProfile
+import com.music.bitchord.data.stats.RankedSong
+import com.music.bitchord.data.stats.ReplayPeriod
 import com.music.bitchord.data.stats.ReplaySummary
-import com.music.bitchord.data.stats.TrackReleaseYears
 import com.music.bitchord.data.stats.computeListeningAge
-import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
-import com.music.bitchord.ui.player.rememberArtworkColors
-import com.music.bitchord.ui.replay.year.ListeningPersonality
 import com.music.bitchord.ui.replay.year.ReplayYear
 import com.music.bitchord.ui.theme.SFProDisplay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
 import java.time.format.TextStyle as JavaTextStyle
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
@@ -133,9 +145,9 @@ internal sealed interface DeckSlide {
     data object Welcome : DeckSlide
     data object ListeningTime : DeckSlide
     data object TopArtistsCards : DeckSlide
-    data class SongMosaicReveal(val rank: Int, val songIndex: Int) : DeckSlide
+    data object SongRevealCarousel : DeckSlide
     data object TopSongsList : DeckSlide
-    data class AlbumVinylReveal(val rank: Int, val albumIndex: Int) : DeckSlide
+    data object AlbumRevealCarousel : DeckSlide
     data object TopAlbumsList : DeckSlide
     data object TopGenres : DeckSlide
     data object ListeningRhythm : DeckSlide
@@ -143,26 +155,40 @@ internal sealed interface DeckSlide {
     data object SummaryPoster : DeckSlide
 }
 
+internal data class ShareSelectionSnapshot(
+    val slide: DeckSlide,
+    val artistIndex: Int,
+    val songIndex: Int,
+    val albumIndex: Int,
+    val genreIndex: Int,
+)
+
 /**
- * Carries the exact slide & card rank selected inside [ReplayStories] over to
- * [ReplayShareSheet] without altering the existing [ReplayStoryPage] callback signature.
+ * Carries the exact slide & carousel rank selected inside [ReplayStories] over to
+ * [ReplayShareSheet] without altering external callback signatures.
  */
 internal object ReplayShareSelection {
-    @Volatile
-    var slide: DeckSlide? = null
-    @Volatile
-    var artistIndex: Int = 0
-    @Volatile
-    var genreIndex: Int = 0
+    @Volatile var slide: DeckSlide? = null
+    @Volatile var artistIndex: Int = 0
+    @Volatile var songIndex: Int = 0
+    @Volatile var albumIndex: Int = 0
+    @Volatile var genreIndex: Int = 0
 
-    fun capture(slide: DeckSlide, artistIndex: Int, genreIndex: Int) {
+    fun capture(
+        slide: DeckSlide,
+        artistIndex: Int,
+        songIndex: Int = 0,
+        albumIndex: Int = 0,
+        genreIndex: Int = 0,
+    ) {
         this.slide = slide
         this.artistIndex = artistIndex
+        this.songIndex = songIndex
+        this.albumIndex = albumIndex
         this.genreIndex = genreIndex
     }
 
-    @Volatile
-    var pendingStartSlide: DeckSlide? = null
+    @Volatile var pendingStartSlide: DeckSlide? = null
 
     fun consumePendingStart(): DeckSlide? {
         val next = pendingStartSlide
@@ -173,87 +199,82 @@ internal object ReplayShareSelection {
     fun clear() {
         slide = null
         artistIndex = 0
+        songIndex = 0
+        albumIndex = 0
         genreIndex = 0
     }
 }
 
 internal data class PeriodLabels(
+    val stripYearTag: String,
+    val stripReplayWord: String,
     val stripLabel: String,
     val badgeLabel: String,
+    val editionLabel: String,
     val eyebrowLabel: String,
     val posterHeading: String,
     val sheetLabel: String,
-    val welcomePhrase: String,
-    val avgSubline: String,
+    val welcomeTitleTop: String,
     val daysInPeriod: Int,
 )
 
 internal fun periodLabelsFor(summary: ReplaySummary, localizedLabel: String): PeriodLabels {
     val today = LocalDate.now()
-    val year = today.year
+    val year = summary.year ?: today.year
     val monthName = today.month.getDisplayName(JavaTextStyle.FULL, Locale.getDefault())
-    val mins = (summary.totalMs / 60_000L).coerceAtLeast(0L)
 
     return when (summary.period) {
-        ReplayPeriod.THIS_WEEK -> {
-            val avg = (mins / 7L).coerceAtLeast(1L)
-            PeriodLabels(
-                stripLabel = "WEEKLY REPLAY",
-                badgeLabel = "This Week",
-                eyebrowLabel = "WEEKLY REPLAY",
-                posterHeading = "This Week",
-                sheetLabel = "This Week",
-                welcomePhrase = "week",
-                avgSubline = "${grouped(avg)} mins per day on average · past 7 days",
-                daysInPeriod = 7,
-            )
-        }
-        ReplayPeriod.THIS_MONTH -> {
-            val days = today.dayOfMonth.coerceAtLeast(1)
-            val avg = (mins / days.toLong()).coerceAtLeast(1L)
-            PeriodLabels(
-                stripLabel = "MONTHLY REPLAY",
-                badgeLabel = localizedLabel,
-                eyebrowLabel = "MONTHLY · ${monthName.uppercase(Locale.ROOT)}",
-                posterHeading = monthName,
-                sheetLabel = localizedLabel,
-                welcomePhrase = "month",
-                avgSubline = "${grouped(avg)} mins per day on average · this month",
-                daysInPeriod = days,
-            )
-        }
+        ReplayPeriod.THIS_WEEK -> PeriodLabels(
+            stripYearTag = "WEEKLY",
+            stripReplayWord = "REPLAY",
+            stripLabel = "WEEKLY REPLAY",
+            badgeLabel = "This Week",
+            editionLabel = "WEEKLY EDITION",
+            eyebrowLabel = "THIS WEEK",
+            posterHeading = "This Week",
+            sheetLabel = "This Week",
+            welcomeTitleTop = "Weekly",
+            daysInPeriod = 7,
+        )
+        ReplayPeriod.THIS_MONTH -> PeriodLabels(
+            stripYearTag = monthName.take(3).uppercase(Locale.ROOT),
+            stripReplayWord = "REPLAY",
+            stripLabel = "MONTHLY REPLAY",
+            badgeLabel = localizedLabel,
+            editionLabel = "${monthName.uppercase(Locale.ROOT)} EDITION",
+            eyebrowLabel = monthName.uppercase(Locale.ROOT),
+            posterHeading = monthName,
+            sheetLabel = localizedLabel,
+            welcomeTitleTop = monthName,
+            daysInPeriod = today.dayOfMonth.coerceAtLeast(1),
+        )
         ReplayPeriod.THIS_YEAR -> {
-            val days = today.dayOfYear.coerceAtLeast(1)
-            val avg = (mins / days.toLong()).coerceAtLeast(1L)
+            val days = if (year == today.year) today.dayOfYear.coerceAtLeast(1) else 365
             PeriodLabels(
+                stripYearTag = year.toString(),
+                stripReplayWord = "REPLAY",
                 stripLabel = "$year REPLAY",
                 badgeLabel = year.toString(),
-                eyebrowLabel = "YEARLY · $year",
+                editionLabel = "$year EDITION",
+                eyebrowLabel = year.toString(),
                 posterHeading = year.toString(),
                 sheetLabel = year.toString(),
-                welcomePhrase = "year",
-                avgSubline = "${grouped(avg)} mins per day on average · ${grouped(mins / 1_440L)} full days of music",
+                welcomeTitleTop = year.toString(),
                 daysInPeriod = days,
             )
         }
-        ReplayPeriod.ALL_TIME -> {
-            val fullDays = (mins / 1_440L)
-            val sub = if (fullDays >= 1L) {
-                "${grouped(summary.totalPlays.toLong())} plays · ${grouped(fullDays)} full days of music"
-            } else {
-                "${grouped(summary.totalPlays.toLong())} plays across your library"
-            }
-            PeriodLabels(
-                stripLabel = "ALL-TIME REPLAY",
-                badgeLabel = "All Time",
-                eyebrowLabel = "ALL TIME",
-                posterHeading = "All Time",
-                sheetLabel = "All Time",
-                welcomePhrase = "all-time",
-                avgSubline = sub,
-                daysInPeriod = 30,
-            )
-        }
+        ReplayPeriod.ALL_TIME -> PeriodLabels(
+            stripYearTag = today.year.toString(),
+            stripReplayWord = "REPLAY",
+            stripLabel = "ALL-TIME REPLAY",
+            badgeLabel = "All Time",
+            editionLabel = "ALL-TIME EDITION",
+            eyebrowLabel = "ALL TIME",
+            posterHeading = "All Time",
+            sheetLabel = "All Time",
+            welcomeTitleTop = "All-Time",
+            daysInPeriod = 30,
+        )
     }
 }
 
@@ -261,13 +282,9 @@ internal fun buildDeckSlides(summary: ReplaySummary): List<DeckSlide> = buildLis
     add(DeckSlide.Welcome)
     add(DeckSlide.ListeningTime)
     if (summary.artists.isNotEmpty()) add(DeckSlide.TopArtistsCards)
-    if (summary.songs.size >= 3) add(DeckSlide.SongMosaicReveal(rank = 3, songIndex = 2))
-    if (summary.songs.size >= 2) add(DeckSlide.SongMosaicReveal(rank = 2, songIndex = 1))
-    if (summary.songs.isNotEmpty()) add(DeckSlide.SongMosaicReveal(rank = 1, songIndex = 0))
+    if (summary.songs.isNotEmpty()) add(DeckSlide.SongRevealCarousel)
     if (summary.songs.size >= 2) add(DeckSlide.TopSongsList)
-    if (summary.albums.size >= 3) add(DeckSlide.AlbumVinylReveal(rank = 3, albumIndex = 2))
-    if (summary.albums.size >= 2) add(DeckSlide.AlbumVinylReveal(rank = 2, albumIndex = 1))
-    if (summary.albums.isNotEmpty()) add(DeckSlide.AlbumVinylReveal(rank = 1, albumIndex = 0))
+    if (summary.albums.isNotEmpty()) add(DeckSlide.AlbumRevealCarousel)
     if (summary.albums.size >= 2) add(DeckSlide.TopAlbumsList)
     if (summary.genres.isNotEmpty() || summary.artists.isNotEmpty()) add(DeckSlide.TopGenres)
     if (summary.hourOfDay.any { it > 0L } || summary.busiestDay != null) add(DeckSlide.ListeningRhythm)
@@ -284,9 +301,9 @@ internal fun initialSlideIndexFor(slides: List<DeckSlide>, start: ReplayStoryPag
         ReplayStoryPage.INTRO -> slides.indexOfFirst { it is DeckSlide.Welcome }
         ReplayStoryPage.MINUTES -> slides.indexOfFirst { it is DeckSlide.ListeningTime }
         ReplayStoryPage.ARTISTS -> slides.indexOfFirst { it is DeckSlide.TopArtistsCards }
-        ReplayStoryPage.SONGS -> slides.indexOfFirst { it is DeckSlide.SongMosaicReveal }
+        ReplayStoryPage.SONGS -> slides.indexOfFirst { it is DeckSlide.SongRevealCarousel }
             .takeIf { it >= 0 } ?: slides.indexOfFirst { it is DeckSlide.TopSongsList }
-        ReplayStoryPage.ALBUMS -> slides.indexOfFirst { it is DeckSlide.AlbumVinylReveal }
+        ReplayStoryPage.ALBUMS -> slides.indexOfFirst { it is DeckSlide.AlbumRevealCarousel }
             .takeIf { it >= 0 } ?: slides.indexOfFirst { it is DeckSlide.TopAlbumsList }
         ReplayStoryPage.GENRES -> slides.indexOfFirst { it is DeckSlide.TopGenres }
         ReplayStoryPage.HABITS -> slides.indexOfFirst { it is DeckSlide.ListeningRhythm }
@@ -299,31 +316,36 @@ internal fun DeckSlide.toStoryPage(): ReplayStoryPage = when (this) {
     DeckSlide.Welcome -> ReplayStoryPage.INTRO
     DeckSlide.ListeningTime -> ReplayStoryPage.MINUTES
     DeckSlide.TopArtistsCards -> ReplayStoryPage.ARTISTS
-    is DeckSlide.SongMosaicReveal, DeckSlide.TopSongsList -> ReplayStoryPage.SONGS
-    is DeckSlide.AlbumVinylReveal, DeckSlide.TopAlbumsList -> ReplayStoryPage.ALBUMS
+    DeckSlide.SongRevealCarousel, DeckSlide.TopSongsList -> ReplayStoryPage.SONGS
+    DeckSlide.AlbumRevealCarousel, DeckSlide.TopAlbumsList -> ReplayStoryPage.ALBUMS
     DeckSlide.TopGenres -> ReplayStoryPage.GENRES
-    DeckSlide.ListeningRhythm -> ReplayStoryPage.HABITS
-    DeckSlide.ListeningAge -> ReplayStoryPage.HABITS
+    DeckSlide.ListeningRhythm, DeckSlide.ListeningAge -> ReplayStoryPage.HABITS
     DeckSlide.SummaryPoster -> ReplayStoryPage.SUMMARY
 }
 
-internal fun resolveShareSlide(summary: ReplaySummary, page: ReplayStoryPage?): Triple<DeckSlide, Int, Int> {
-    if (page == null) return Triple(DeckSlide.SummaryPoster, 0, 0)
+internal fun resolveShareSlide(summary: ReplaySummary, page: ReplayStoryPage?): ShareSelectionSnapshot {
+    if (page == null) return ShareSelectionSnapshot(DeckSlide.SummaryPoster, 0, 0, 0, 0)
     val captured = ReplayShareSelection.slide
     if (captured != null && captured.toStoryPage() == page) {
-        return Triple(captured, ReplayShareSelection.artistIndex, ReplayShareSelection.genreIndex)
+        return ShareSelectionSnapshot(
+            slide = captured,
+            artistIndex = ReplayShareSelection.artistIndex,
+            songIndex = ReplayShareSelection.songIndex,
+            albumIndex = ReplayShareSelection.albumIndex,
+            genreIndex = ReplayShareSelection.genreIndex,
+        )
     }
     val fallback = when (page) {
         ReplayStoryPage.INTRO -> DeckSlide.SummaryPoster
         ReplayStoryPage.MINUTES -> DeckSlide.ListeningTime
         ReplayStoryPage.ARTISTS -> if (summary.artists.isNotEmpty()) DeckSlide.TopArtistsCards else DeckSlide.SummaryPoster
-        ReplayStoryPage.SONGS -> if (summary.songs.isNotEmpty()) DeckSlide.SongMosaicReveal(1, 0) else DeckSlide.SummaryPoster
-        ReplayStoryPage.ALBUMS -> if (summary.albums.isNotEmpty()) DeckSlide.AlbumVinylReveal(1, 0) else DeckSlide.SummaryPoster
+        ReplayStoryPage.SONGS -> if (summary.songs.isNotEmpty()) DeckSlide.SongRevealCarousel else DeckSlide.SummaryPoster
+        ReplayStoryPage.ALBUMS -> if (summary.albums.isNotEmpty()) DeckSlide.AlbumRevealCarousel else DeckSlide.SummaryPoster
         ReplayStoryPage.GENRES -> DeckSlide.TopGenres
         ReplayStoryPage.HABITS -> DeckSlide.ListeningRhythm
         ReplayStoryPage.SUMMARY -> DeckSlide.SummaryPoster
     }
-    return Triple(fallback, 0, 0)
+    return ShareSelectionSnapshot(fallback, 0, 0, 0, 0)
 }
 
 internal fun formatMinsOnly(ms: Long): String {
@@ -366,38 +388,17 @@ internal fun resolvedGenresFor(summary: ReplaySummary): List<ReplayRow> {
         }
 }
 
-// ── Shared Liquid-Glass Surfaces ────────────────────────────────────────────
-
-internal val GlassSurfaceBrush = Brush.linearGradient(
-    colors = listOf(
-        Color.White.copy(alpha = 0.16f),
-        Color.White.copy(alpha = 0.06f),
-        Color.White.copy(alpha = 0.09f),
-    ),
-)
-
-internal val GlassBorderColor = Color.White.copy(alpha = 0.16f)
-
-internal fun Modifier.liquidGlass(shape: RoundedCornerShape): Modifier = this
-    .clip(shape)
-    .background(Color(0xFF14141A).copy(alpha = 0.56f), shape)
-    .background(GlassSurfaceBrush, shape)
-    .border(1.dp, GlassBorderColor, shape)
-
-internal fun Modifier.liquidGlassCircle(): Modifier = this
-    .clip(CircleShape)
-    .background(Color(0xFF14141A).copy(alpha = 0.58f), CircleShape)
-    .background(GlassSurfaceBrush, CircleShape)
-    .border(1.dp, GlassBorderColor, CircleShape)
+// ── Shared Utilities & Micro-Components ─────────────────────────────────────
 
 private fun Modifier.rotateClockwise90(): Modifier = this.layout { measurable, constraints ->
-    val loose = constraints.copy(
-        minWidth = 0,
-        maxWidth = constraints.maxHeight,
-        minHeight = 0,
-        maxHeight = constraints.maxWidth,
+    val placeable = measurable.measure(
+        constraints.copy(
+            minWidth = constraints.minHeight,
+            maxWidth = constraints.maxHeight,
+            minHeight = constraints.minWidth,
+            maxHeight = constraints.maxWidth,
+        ),
     )
-    val placeable = measurable.measure(loose)
     layout(placeable.height, placeable.width) {
         placeable.placeWithLayer(
             x = (placeable.height - placeable.width) / 2,
@@ -408,237 +409,221 @@ private fun Modifier.rotateClockwise90(): Modifier = this.layout { measurable, c
     }
 }
 
-internal fun accentColorFromPalette(palette: MeshPalette): Color {
-    val hsl = FloatArray(3)
-    val best = palette.colors.maxByOrNull { c ->
-        ColorUtils.colorToHSL(c.toArgb(), hsl)
-        hsl[1] * (1f - kotlin.math.abs(hsl[2] - 0.5f))
-    } ?: return Color(0xFFFA2D48)
-    ColorUtils.colorToHSL(best.toArgb(), hsl)
-    hsl[1] = hsl[1].coerceIn(0.55f, 0.88f)
-    hsl[2] = hsl[2].coerceIn(0.46f, 0.62f)
-    return Color(ColorUtils.HSLToColor(hsl))
+private fun Modifier.twilightBackdrop(
+    topColor: Color,
+    midColor: Color,
+    bottomColor: Color,
+    bloomA: Triple<Offset, Float, Color>,
+    bloomB: Triple<Offset, Float, Color>,
+    bloomC: Triple<Offset, Float, Color>? = null,
+): Modifier = this.drawBehind {
+    drawRect(
+        brush = Brush.verticalGradient(
+            0.0f to topColor,
+            0.60f to midColor,
+            1.0f to bottomColor,
+        ),
+    )
+    fun drawBloom(spec: Triple<Offset, Float, Color>) {
+        val center = Offset(size.width * spec.first.x, size.height * spec.first.y)
+        val radius = maxOf(size.width, size.height) * spec.second
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.0f to spec.third,
+                1.0f to Color.Transparent,
+                center = center,
+                radius = radius,
+            ),
+            radius = radius,
+            center = center,
+        )
+    }
+    drawBloom(bloomA)
+    drawBloom(bloomB)
+    if (bloomC != null) drawBloom(bloomC)
 }
-
-private fun easeOutCubicLocal(x: Float): Float {
-    val inv = 1f - x.coerceIn(0f, 1f)
-    return 1f - inv * inv * inv
-}
-
-private fun easeOutBackLocal(x: Float): Float {
-    val t = x.coerceIn(0f, 1f)
-    val c1 = 1.4f
-    val c3 = c1 + 1f
-    val y = t - 1f
-    return 1f + c3 * y * y * y + c1 * y * y
-}
-
-// ── Animated Equalizer Bars ─────────────────────────────────────────────────
 
 @Composable
 internal fun EqualizerBars(playing: Boolean, modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "eq")
-    val b1 by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(460, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "eq1",
-    )
-    val b2 by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.3f,
-        animationSpec = infiniteRepeatable(tween(380, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "eq2",
-    )
-    val b3 by transition.animateFloat(
-        initialValue = 0.5f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(520, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "eq3",
-    )
-    val bars = if (playing) floatArrayOf(b1, b2, b3) else floatArrayOf(0.24f, 0.24f, 0.24f)
+    val inf = rememberInfiniteTransition(label = "eq")
+    val b1 by inf.animateFloat(0.25f, 1.0f, infiniteRepeatable(tween(460), RepeatMode.Reverse), label = "b1")
+    val b2 by inf.animateFloat(0.95f, 0.25f, infiniteRepeatable(tween(360), RepeatMode.Reverse), label = "b2")
+    val b3 by inf.animateFloat(0.38f, 0.90f, infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "b3")
     Row(
-        modifier = modifier.height(13.dp),
+        modifier = modifier.height(10.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        bars.forEach { frac ->
+        listOf(b1, b2, b3).forEach { f ->
             Box(
                 Modifier
-                    .width(2.5.dp)
-                    .fillMaxHeight(frac)
+                    .width(2.dp)
+                    .height(if (playing) (10f * f).dp else 2.5.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = if (playing) 1f else 0.45f)),
+                    .background(Color.White.copy(alpha = if (playing) 1f else 0.38f)),
             )
         }
     }
 }
 
-// ── Slide 0: Animated Welcome Intro (Clean, No Spoiler Stats) ───────────────
+@Composable
+private fun RankSwitcherRow(
+    count: Int,
+    activeIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        repeat(count) { idx ->
+            val active = idx == activeIndex
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clickable { onSelect(idx) }
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "#${idx + 1}",
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W700,
+                    fontSize = 13.sp,
+                    color = if (active) Color.White else Color.White.copy(alpha = 0.44f),
+                )
+                Spacer(Modifier.height(3.dp))
+                Box(
+                    Modifier
+                        .width(18.dp)
+                        .height(1.8.dp)
+                        .clip(CircleShape)
+                        .background(if (active) Color.White else Color.Transparent),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppleSentence(
+    mutedPrefix: String,
+    boldMain: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = buildAnnotatedString {
+            if (mutedPrefix.isNotEmpty()) {
+                withStyle(SpanStyle(color = Color.White.copy(alpha = 0.62f), fontWeight = FontWeight.W800)) {
+                    append(mutedPrefix)
+                }
+            }
+            if (boldMain.isNotEmpty()) {
+                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W800)) {
+                    append(boldMain)
+                }
+            }
+        },
+        fontFamily = SFProDisplay,
+        fontSize = 27.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.85).sp,
+        modifier = modifier,
+    )
+}
+
+private fun formatShortHour(h: Int): String = when {
+    h == 0 -> "12 AM"
+    h == 12 -> "12 PM"
+    h < 12 -> "$h AM"
+    else -> "${h - 12} PM"
+}
+
+private fun easeOutCubicLocal(x: Float): Float {
+    val t = x.coerceIn(0f, 1f)
+    return 1f - (1f - t) * (1f - t) * (1f - t)
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 0: WELCOME — DEEP TWILIGHT INDIGO-PLUM & WARM ROSE HORIZON
+// ═══════════════════════════════════════════════════════════════════════════
+
+private data class DriftMote(val x0: Float, val y0: Float, val vx: Float, val vy: Float, val r: Float, val a: Float)
 
 @Composable
 internal fun WelcomeSlide(
     summary: ReplaySummary,
     labels: PeriodLabels,
-    palette: MeshPalette,
     isCurrent: Boolean,
+    onSelectSong: (Song) -> Unit,
     onContinue: () -> Unit,
 ) {
-    val accent = remember(palette) { accentColorFromPalette(palette) }
-    val covers = remember(summary) {
-        (summary.songs.mapNotNull { it.song.thumbnailUrl } +
-            summary.albums.mapNotNull { it.artworkUrl } +
-            summary.artists.mapNotNull { it.artworkUrl })
-            .distinct()
-            .take(5)
-    }
-
-    val enter = remember { Animatable(0f) }
-    LaunchedEffect(isCurrent) {
-        if (isCurrent) {
-            enter.snapTo(0f)
-            enter.animateTo(1f, tween(850, easing = FastOutSlowInEasing))
+    val top3 = remember(summary) { summary.songs.take(3).map { it.song } }
+    var order by remember(summary) { mutableStateOf(listOf(0, 1, 2)) }
+    val motes = remember {
+        val rng = Random(42)
+        List(28) {
+            DriftMote(
+                x0 = rng.nextFloat(),
+                y0 = rng.nextFloat(),
+                vx = (rng.nextFloat() - 0.5f) * 0.08f,
+                vy = 0.04f + rng.nextFloat() * 0.07f,
+                r = 1.0f + rng.nextFloat() * 1.8f,
+                a = 0.16f + rng.nextFloat() * 0.28f,
+            )
         }
     }
-
-    val ambient = rememberInfiniteTransition(label = "welcomeAmbient")
-    val orbitPhase by ambient.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(14_000, easing = LinearEasing), RepeatMode.Restart),
-        label = "orbitPhase",
-    )
-    val cueBob by ambient.animateFloat(
+    val inf = rememberInfiniteTransition(label = "welcomeFx")
+    val phase by inf.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1_200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "cueBob",
+        animationSpec = infiniteRepeatable(tween(18_000, easing = LinearEasing)),
+        label = "welcomePhase",
     )
-
-    val particles = remember {
-        val rng = Random(42)
-        FloatArray(28 * 4) { i ->
-            when (i % 4) {
-                0 -> rng.nextFloat()
-                1 -> rng.nextFloat()
-                2 -> 1.8f + rng.nextFloat() * 3.8f
-                else -> rng.nextFloat() * (2.0 * PI).toFloat()
-            }
-        }
-    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clickable { onContinue() },
+            .twilightBackdrop(
+                topColor = Color(0xFF17122B),
+                midColor = Color(0xFF110D20),
+                bottomColor = Color(0xFF0C0916),
+                bloomA = Triple(Offset(0.14f, 0.12f), 0.72f, Color(0xFF5C44B2).copy(alpha = 0.56f)),
+                bloomB = Triple(Offset(0.88f, 0.26f), 0.68f, Color(0xFFA43676).copy(alpha = 0.44f)),
+                bloomC = Triple(Offset(0.50f, 0.94f), 0.64f, Color(0xFFC46C44).copy(alpha = 0.34f)),
+            ),
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val cx = size.width * 0.5f
-            val cy = size.height * 0.48f
-            val minDim = size.minDimension
+        Text(
+            text = "REPLAY\nREPLAY\nREPLAY",
+            fontFamily = ReplayHeavyFont,
+            fontWeight = FontWeight.W900,
+            fontSize = 94.sp,
+            lineHeight = 82.sp,
+            letterSpacing = (-5).sp,
+            color = Color.White.copy(alpha = 0.045f),
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            softWrap = false,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .offset(y = (-42).dp),
+        )
 
-            val orb1 = Offset(
-                cx + cos(orbitPhase) * minDim * 0.28f,
-                cy + sin(orbitPhase * 1.3f) * minDim * 0.24f,
-            )
-            val orb2 = Offset(
-                cx + cos(orbitPhase + 2.4f) * minDim * 0.30f,
-                cy + sin(orbitPhase * 0.8f + 1.1f) * minDim * 0.26f,
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = 0.28f), Color.Transparent),
-                    center = orb1,
-                    radius = minDim * 0.58f,
-                ),
-                center = orb1,
-                radius = minDim * 0.58f,
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.14f), Color.Transparent),
-                    center = orb2,
-                    radius = minDim * 0.46f,
-                ),
-                center = orb2,
-                radius = minDim * 0.46f,
-            )
-
-            val ringRadii = floatArrayOf(0.32f, 0.46f, 0.62f)
-            ringRadii.forEachIndexed { idx, frac ->
-                val pulse = 1f + 0.03f * sin(orbitPhase * (idx + 1) + idx)
-                val r = minDim * frac * pulse
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.10f - idx * 0.02f),
-                    radius = r,
-                    center = Offset(cx, cy),
-                    style = Stroke(
-                        width = 1.dp.toPx(),
-                        pathEffect = if (idx == 1) PathEffect.dashPathEffect(floatArrayOf(12f, 16f)) else null,
-                    ),
-                )
-                val dotAngle = orbitPhase * (if (idx % 2 == 0) 1f else -1.2f) + idx * 2.1f
-                val dotCenter = Offset(cx + cos(dotAngle) * r, cy + sin(dotAngle) * r)
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.55f),
-                    radius = (3.2f - idx * 0.5f).dp.toPx(),
-                    center = dotCenter,
-                )
-            }
-
-            for (i in 0 until 28) {
-                val b = i * 4
-                val bx = particles[b] * size.width
-                val by = particles[b + 1] * size.height
-                val rad = particles[b + 2].dp.toPx()
-                val ph = particles[b + 3]
-                val px = bx + cos(orbitPhase + ph) * 18.dp.toPx()
-                val py = by + sin(orbitPhase * 1.15f + ph) * 24.dp.toPx()
-                val a = 0.14f + 0.24f * (0.5f + 0.5f * sin(orbitPhase * 2f + ph))
-                drawCircle(
-                    color = if (i % 3 == 0) accent.copy(alpha = a) else Color.White.copy(alpha = a * 0.75f),
-                    radius = rad,
-                    center = Offset(px, py),
-                )
-            }
-        }
-
-        val anchors = remember {
-            listOf(
-                Triple(Alignment.TopStart, 22.dp to 114.dp, -10f),
-                Triple(Alignment.TopEnd, (-20).dp to 148.dp, 9f),
-                Triple(Alignment.BottomStart, 18.dp to (-136).dp, 8f),
-                Triple(Alignment.BottomEnd, (-22).dp to (-122).dp, -9f),
-            )
-        }
-        covers.take(4).forEachIndexed { idx, url ->
-            val (align, xy, baseTilt) = anchors[idx]
-            val artSize = if (idx % 2 == 0) 72.dp else 62.dp
-            val isCircle = idx == 1 || idx == 2
-            Box(
-                modifier = Modifier
-                    .align(align)
-                    .offset(x = xy.first, y = xy.second)
-                    .graphicsLayer {
-                        val p = easeOutCubicLocal(enter.value)
-                        val waveX = cos(orbitPhase + idx * 1.6f) * 10.dp.toPx()
-                        val waveY = sin(orbitPhase * 1.2f + idx * 1.4f) * 14.dp.toPx()
-                        translationX = waveX
-                        translationY = waveY + (1f - p) * 26.dp.toPx()
-                        rotationZ = baseTilt + sin(orbitPhase + idx) * 4f
-                        scaleX = 0.82f + 0.18f * p
-                        scaleY = 0.82f + 0.18f * p
-                        alpha = 0.52f * p
-                    },
-            ) {
-                Cover(
-                    url = url,
-                    fallbackText = "",
-                    size = artSize,
-                    shape = if (isCircle) CircleShape else RoundedCornerShape(16.dp),
-                    px = CARD_ART_PX,
-                    elevated = true,
-                )
+        if (isCurrent) {
+            Canvas(Modifier.fillMaxSize()) {
+                val t = phase * (2f * PI.toFloat())
+                motes.forEachIndexed { idx, m ->
+                    val mx = ((m.x0 + phase * m.vx + sin(t + idx) * 0.015f) % 1f + 1f) % 1f
+                    val my = ((m.y0 - phase * m.vy) % 1f + 1f) % 1f
+                    val tw = 0.65f + 0.35f * sin(t * 3f + idx * 1.7f)
+                    drawCircle(
+                        color = Color(0xFFFFF0FA).copy(alpha = (m.a * tw).coerceIn(0f, 1f)),
+                        radius = m.r.dp.toPx(),
+                        center = Offset(mx * size.width, my * size.height),
+                    )
+                }
             }
         }
 
@@ -646,186 +631,162 @@ internal fun WelcomeSlide(
             modifier = Modifier
                 .fillMaxSize()
                 .displayCutoutPadding()
-                .padding(top = 74.dp, bottom = 100.dp, start = 28.dp, end = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+                .padding(start = 24.dp, end = 24.dp, top = 60.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
-                modifier = Modifier
-                    .graphicsLayer {
-                        val p = easeOutCubicLocal((enter.value * 1.4f).coerceAtMost(1f))
-                        alpha = p
-                        translationY = (1f - p) * 18.dp.toPx()
-                    }
-                    .liquidGlass(RoundedCornerShape(999.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_logo),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(width = 18.dp, height = 12.dp),
-                )
                 Text(
-                    text = labels.stripLabel,
+                    text = labels.editionLabel,
                     fontFamily = SFProDisplay,
                     fontWeight = FontWeight.W700,
-                    fontSize = 11.5.sp,
-                    letterSpacing = 1.4.sp,
-                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 13.sp,
+                    letterSpacing = 1.0.sp,
+                    color = Color.White.copy(alpha = 0.62f),
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_logo),
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(width = 18.dp, height = 12.dp),
+                    )
+                    Text(
+                        text = "zen",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W800,
+                        fontSize = 15.5.sp,
+                        letterSpacing = (-0.4).sp,
+                        color = Color.White,
+                    )
+                }
             }
 
-            Spacer(Modifier.height(22.dp))
-
-            Text(
-                text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = Color.White.copy(alpha = 0.84f))) {
-                        append("Let's see how music shaped your ")
-                    }
-                    withStyle(SpanStyle(color = Color.White)) {
-                        append(labels.welcomePhrase)
-                        append(".")
-                    }
-                },
-                fontFamily = ReplayHeavyFont,
-                fontWeight = FontWeight.W900,
-                fontSize = 37.sp,
-                lineHeight = 41.sp,
-                letterSpacing = (-1.3).sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.graphicsLayer {
-                    val p = easeOutCubicLocal(((enter.value - 0.12f) / 0.88f).coerceIn(0f, 1f))
-                    alpha = p
-                    translationY = (1f - p) * 28.dp.toPx()
-                    val s = 0.94f + 0.06f * p
-                    scaleX = s
-                    scaleY = s
-                },
-            )
-
-            Spacer(Modifier.height(32.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.graphicsLayer {
-                    val p = easeOutCubicLocal(((enter.value - 0.35f) / 0.65f).coerceIn(0f, 1f))
-                    alpha = p * (0.55f + 0.35f * cueBob)
-                    translationY = -cueBob * 6.dp.toPx()
-                },
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
-                )
+                Box(
+                    modifier = Modifier.size(width = 306.dp, height = 236.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val count = top3.size.coerceAtMost(3)
+                    for (id in 0 until count) {
+                        val slot = order.indexOf(id).coerceIn(0, 2)
+                        val song = top3[id]
+                        val targetSize by animateDpAsState(
+                            targetValue = if (slot == 0) 196.dp else 142.dp,
+                            animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.78f),
+                            label = "wtSize$id",
+                        )
+                        val targetOffsetX by animateDpAsState(
+                            targetValue = when (slot) {
+                                1 -> 74.dp
+                                2 -> (-74).dp
+                                else -> 0.dp
+                            },
+                            animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.78f),
+                            label = "wtX$id",
+                        )
+                        val targetOffsetY by animateDpAsState(
+                            targetValue = if (slot == 0) 0.dp else 10.dp,
+                            animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.78f),
+                            label = "wtY$id",
+                        )
+                        val targetRot by animateFloatAsState(
+                            targetValue = when (slot) {
+                                1 -> 11f
+                                2 -> -11f
+                                else -> 0f
+                            },
+                            animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.78f),
+                            label = "wtRot$id",
+                        )
+                        val targetAlpha by animateFloatAsState(
+                            targetValue = if (slot == 0) 1f else 0.84f,
+                            animationSpec = tween(320),
+                            label = "wtAlpha$id",
+                        )
+                        val shape = RoundedCornerShape(if (slot == 0) 22.dp else 20.dp)
+                        Box(
+                            modifier = Modifier
+                                .zIndex(if (slot == 0) 4f else 2f)
+                                .offset(x = targetOffsetX, y = targetOffsetY)
+                                .graphicsLayer {
+                                    rotationZ = targetRot
+                                    alpha = targetAlpha
+                                }
+                                .size(targetSize)
+                                .shadow(26.dp, shape, clip = false)
+                                .clip(shape)
+                                .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
+                                .clickable {
+                                    if (count > 1) {
+                                        order = if (slot == 0) {
+                                            listOf(order[1], order[2], order[0])
+                                        } else {
+                                            val rest = order.filter { it != id }
+                                            listOf(id) + rest
+                                        }
+                                        top3.getOrNull(order[0])?.let(onSelectSong)
+                                    }
+                                },
+                        ) {
+                            Cover(
+                                url = song.thumbnailUrl,
+                                fallbackText = song.title,
+                                size = targetSize,
+                                shape = shape,
+                                px = CARD_ART_PX,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Swipe up to begin",
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W600,
-                    fontSize = 13.sp,
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = Color.White.copy(alpha = 0.62f))) {
+                            append("Your ")
+                        }
+                        append("${labels.welcomeTitleTop}\nReplay.")
+                    },
+                    fontFamily = ReplayHeavyFont,
+                    fontWeight = FontWeight.W900,
+                    fontSize = 44.sp,
+                    lineHeight = 43.sp,
+                    letterSpacing = (-1.6).sp,
                     color = Color.White,
                 )
-            }
-        }
-    }
-}
-
-// ── Slide 1: Listening Time ─────────────────────────────────────────────────
-
-@Composable
-internal fun ListeningTimeSlide(
-    summary: ReplaySummary,
-    labels: PeriodLabels,
-    forShare: Boolean = false,
-) {
-    val context = LocalContext.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
-            .padding(
-                top = if (forShare) 38.dp else 74.dp,
-                bottom = if (forShare) 54.dp else 94.dp,
-                start = 24.dp,
-                end = 24.dp,
-            ),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(Modifier.padding(top = 10.dp)) {
-            Text(
-                text = "LISTENING TIME · ${labels.eyebrowLabel}",
-                fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W700,
-                fontSize = 11.5.sp,
-                letterSpacing = 1.4.sp,
-                color = Color.White.copy(alpha = 0.58f),
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = formatMinutes(summary.totalMs),
-                fontFamily = ReplayHeavyFont,
-                fontWeight = FontWeight.W900,
-                fontSize = 64.sp,
-                lineHeight = 62.sp,
-                letterSpacing = (-2.2).sp,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "minutes listened",
-                fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W700,
-                fontSize = 20.sp,
-                color = Color.White.copy(alpha = 0.82f),
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = labels.avgSubline,
-                fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W400,
-                fontSize = 14.5.sp,
-                lineHeight = 20.sp,
-                color = Color.White.copy(alpha = 0.66f),
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                GlassStatTile(grouped(summary.totalPlays.toLong()), "Total plays", Modifier.weight(1f))
-                GlassStatTile(grouped(summary.distinctSongs.toLong()), "Unique songs", Modifier.weight(1f))
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                GlassStatTile(grouped(summary.distinctArtists.toLong()), "Artists explored", Modifier.weight(1f))
-                GlassStatTile(grouped(summary.distinctAlbums.toLong()), "Albums played", Modifier.weight(1f))
-            }
-            summary.busiestDay?.let { day ->
+                Spacer(Modifier.height(14.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .liquidGlass(RoundedCornerShape(999.dp))
-                        .padding(horizontal = 20.dp, vertical = 13.dp),
+                        .clickable(onClick = onContinue),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Peak Day · ${formatDay(context, day)}",
+                        text = "${formatMinutes(summary.totalMs)} mins · ${summary.distinctArtists} artists",
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W500,
-                        fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.68f),
+                        fontSize = 13.5.sp,
+                        color = Color.White.copy(alpha = 0.66f),
                     )
                     Text(
-                        text = formatMinsOnly(summary.busiestDayMs),
+                        text = "Swipe up ↑",
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W700,
-                        fontSize = 13.sp,
+                        fontSize = 13.5.sp,
                         color = Color.White,
                     )
                 }
@@ -834,45 +795,425 @@ internal fun ListeningTimeSlide(
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 1: LISTENING TIME — TWILIGHT SAPPHIRE-INDIGO + SONIC CHRONOMETER
+// ═══════════════════════════════════════════════════════════════════════════
+
 @Composable
-private fun GlassStatTile(
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier,
-    valueSize: Dp? = null,
+internal fun ListeningTimeSlide(
+    summary: ReplaySummary,
+    labels: PeriodLabels,
+    isCurrent: Boolean,
+    onPreviewSong: (Song) -> Unit,
+    forShare: Boolean = false,
 ) {
-    Column(
-        modifier = modifier
-            .liquidGlass(RoundedCornerShape(24.dp))
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+    val context = LocalContext.current
+    var unitMode by remember(summary) { mutableIntStateOf(0) }
+    val totalMins = (summary.totalMs / 60_000L).coerceAtLeast(0L)
+    val totalHours = summary.totalMs / 3_600_000.0
+    val totalDays = summary.totalMs / 86_400_000.0
+    var liveSeconds by remember(summary) { mutableLongStateOf((summary.totalMs / 1_000L).coerceAtLeast(0L)) }
+
+    val animProgress = remember(summary) { Animatable(if (forShare) 1f else 0f) }
+    LaunchedEffect(isCurrent, summary, forShare) {
+        if (forShare) {
+            animProgress.snapTo(1f)
+        } else if (isCurrent) {
+            animProgress.snapTo(0f)
+            animProgress.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
+        }
+    }
+    LaunchedEffect(isCurrent, unitMode, forShare) {
+        if (!forShare && isCurrent && unitMode == 3) {
+            while (true) {
+                delay(1_000L)
+                liveSeconds++
+            }
+        }
+    }
+
+    val inf = rememberInfiniteTransition(label = "timeFx")
+    val wavePhase by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(14_000, easing = LinearEasing)),
+        label = "timePhase",
+    )
+
+    val p = animProgress.value
+    val bigNumber = when (unitMode) {
+        0 -> grouped((totalMins * p).roundToInt().toLong())
+        1 -> String.format(Locale.US, "%.1f", totalHours * p)
+        2 -> String.format(Locale.US, "%.2f", totalDays * p)
+        else -> grouped(liveSeconds)
+    }
+    val unitLabel = when (unitMode) {
+        0 -> "minutes listening."
+        1 -> "hours of music."
+        2 -> "full days straight."
+        else -> "seconds & counting."
+    }
+    val eqLabel = when (unitMode) {
+        0 -> "NON-STOP"
+        1 -> "TOTAL TIME"
+        2 -> "IN HOURS"
+        else -> "STATUS"
+    }
+    val eqValue = when (unitMode) {
+        0 -> String.format(Locale.US, "%.1f days", totalDays)
+        1 -> "${grouped(totalMins)} mins"
+        2 -> String.format(Locale.US, "%.1f hrs", totalHours)
+        else -> "Live counter"
+    }
+
+    val peakDayText = remember(summary) {
+        val d = summary.busiestDay
+        if (d != null) formatDay(context, d) else labels.badgeLabel
+    }
+    val peakDayMins = (summary.busiestDayMs / 60_000L).coerceAtLeast(0L)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .twilightBackdrop(
+                topColor = Color(0xFF121A3A),
+                midColor = Color(0xFF101128),
+                bottomColor = Color(0xFF0B0C1C),
+                bloomA = Triple(Offset(0.16f, 0.12f), 0.72f, Color(0xFF3A66CE).copy(alpha = 0.58f)),
+                bloomB = Triple(Offset(0.86f, 0.46f), 0.68f, Color(0xFF6C44CC).copy(alpha = 0.50f)),
+                bloomC = Triple(Offset(0.50f, 0.96f), 0.58f, Color(0xFF2A86C4).copy(alpha = 0.30f)),
+            ),
     ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.52f
+            val t = wavePhase * (2f * PI.toFloat())
+
+            val glowR = 155.dp.toPx() + sin(t * 2f) * 12.dp.toPx()
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to Color(0xFF7498FF).copy(alpha = 0.24f),
+                    0.55f to Color(0xFF805CE8).copy(alpha = 0.10f),
+                    1.0f to Color.Transparent,
+                    center = Offset(cx, cy),
+                    radius = glowR,
+                ),
+                radius = glowR,
+                center = Offset(cx, cy),
+            )
+
+            for (k in 0..2) {
+                val ph = ((wavePhase * 2f) + k / 3f) % 1f
+                val rad = 52.dp.toPx() + ph * minOf(size.width * 0.56f, 220.dp.toPx())
+                val alpha = sin(ph * PI.toFloat()) * 0.20f
+                drawCircle(
+                    color = Color(0xFFBAD6FF).copy(alpha = alpha.coerceIn(0f, 1f)),
+                    radius = rad,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 1.1.dp.toPx()),
+                )
+            }
+
+            drawCircle(
+                color = Color(0xFFC6DAFF).copy(alpha = 0.14f),
+                radius = 108.dp.toPx(),
+                center = Offset(cx, cy),
+                style = Stroke(
+                    width = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 22f), wavePhase * 220f),
+                ),
+            )
+
+            val waves = listOf(
+                Triple(size.height * 0.44f, 22.dp.toPx(), Color(0xFF7AB8FF).copy(alpha = 0.18f)),
+                Triple(size.height * 0.53f, 28.dp.toPx(), Color(0xFFB086FF).copy(alpha = 0.15f)),
+                Triple(size.height * 0.62f, 18.dp.toPx(), Color(0xFF60D4F5).copy(alpha = 0.12f)),
+            )
+            waves.forEachIndexed { idx, (yBase, amp, col) ->
+                val path = Path()
+                val steps = 48
+                for (s in 0..steps) {
+                    val u = s.toFloat() / steps
+                    val x = u * size.width
+                    val env = sin(u * PI.toFloat())
+                    val dir = if (idx % 2 == 0) 1f else -1f
+                    val y = yBase + sin(u * (5.5f + idx * 1.3f) + t * dir + idx * 2f) * amp * (0.45f + 0.55f * env)
+                    if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path = path, color = col, style = Stroke(width = (1.8f - idx * 0.25f).dp.toPx()))
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
+                .padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    top = if (forShare) 74.dp else 60.dp,
+                    bottom = if (forShare) 36.dp else 82.dp,
+                ),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !forShare) { unitMode = (unitMode + 1) % 4 },
+            ) {
+                AppleSentence(mutedPrefix = "You spent", boldMain = "")
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = bigNumber,
+                    fontFamily = ReplayHeavyFont,
+                    fontWeight = FontWeight.W900,
+                    fontSize = 78.sp,
+                    lineHeight = 74.sp,
+                    letterSpacing = (-3.6).sp,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+                Text(
+                    text = unitLabel,
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W800,
+                    fontSize = 24.sp,
+                    letterSpacing = (-0.7).sp,
+                    color = Color.White.copy(alpha = 0.86f),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                val floatY = if (forShare) 0f else sin(wavePhase * 4f * PI.toFloat())
+                val s0 = summary.songs.getOrNull(0)?.song
+                val s1 = summary.songs.getOrNull(1)?.song
+                val a2 = summary.artists.getOrNull(1)
+                val a3 = summary.artists.getOrNull(2)
+                val s4 = summary.songs.getOrNull(2)?.song ?: summary.songs.getOrNull(3)?.song
+
+                if (s1 != null) {
+                    CloudArtTile(
+                        url = s1.thumbnailUrl,
+                        fallback = s1.title,
+                        size = 86.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        rotation = -7f,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset(x = 4.dp, y = (12 + floatY * 5f).dp),
+                        onClick = { onPreviewSong(s1) },
+                    )
+                }
+                if (a2 != null) {
+                    CloudArtTile(
+                        url = a2.artworkUrl,
+                        fallback = a2.title,
+                        size = 82.dp,
+                        shape = CircleShape,
+                        rotation = 0f,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = (-6).dp, y = (16 - floatY * 5f).dp),
+                        onClick = { s0?.let(onPreviewSong) },
+                    )
+                }
+                if (a3 != null) {
+                    CloudArtTile(
+                        url = a3.artworkUrl,
+                        fallback = a3.title,
+                        size = 80.dp,
+                        shape = CircleShape,
+                        rotation = 0f,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .offset(x = 12.dp, y = (-10 - floatY * 4f).dp),
+                        onClick = { s0?.let(onPreviewSong) },
+                    )
+                }
+                if (s4 != null) {
+                    CloudArtTile(
+                        url = s4.thumbnailUrl,
+                        fallback = s4.title,
+                        size = 88.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        rotation = 8f,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = (-4).dp, y = (-8 + floatY * 5f).dp),
+                        onClick = { onPreviewSong(s4) },
+                    )
+                }
+                if (s0 != null) {
+                    CloudArtTile(
+                        url = s0.thumbnailUrl,
+                        fallback = s0.title,
+                        size = 136.dp,
+                        shape = RoundedCornerShape(20.dp),
+                        rotation = -1.5f + floatY * 1.4f,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .offset(y = (floatY * -6f).dp),
+                        onClick = { onPreviewSong(s0) },
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .shadow(14.dp, RoundedCornerShape(16.dp), clip = false)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF13172E))
+                        .clickable(enabled = !forShare) { unitMode = (unitMode + 1) % 4 }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "PEAK DAY",
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W800,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.0.sp,
+                            color = Color(0xFFBAD6FF).copy(alpha = 0.74f),
+                        )
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W800)) {
+                                    append(peakDayText)
+                                }
+                                if (peakDayMins > 0L) {
+                                    withStyle(SpanStyle(color = Color.White.copy(alpha = 0.68f), fontWeight = FontWeight.W600, fontSize = 13.sp)) {
+                                        append(" · ${grouped(peakDayMins)} mins")
+                                    }
+                                }
+                            },
+                            fontFamily = SFProDisplay,
+                            fontSize = 16.sp,
+                            letterSpacing = (-0.4).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .padding(horizontal = 10.dp)
+                            .width(1.dp)
+                            .height(30.dp)
+                            .background(Color.White.copy(alpha = 0.14f)),
+                    )
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = eqLabel,
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W800,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.0.sp,
+                            color = Color(0xFFBAD6FF).copy(alpha = 0.74f),
+                        )
+                        Text(
+                            text = eqValue,
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W800,
+                            fontSize = 16.sp,
+                            letterSpacing = (-0.4).sp,
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.18f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    TimeFootMetric(
+                        value = grouped((summary.totalPlays * p).roundToInt().toLong()),
+                        label = "Total plays",
+                        align = Alignment.Start,
+                    )
+                    TimeFootMetric(
+                        value = grouped((summary.distinctSongs * p).roundToInt().toLong()),
+                        label = "Songs",
+                        align = Alignment.CenterHorizontally,
+                    )
+                    TimeFootMetric(
+                        value = grouped((summary.distinctArtists * p).roundToInt().toLong()),
+                        label = "Artists",
+                        align = Alignment.End,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudArtTile(
+    url: String?,
+    fallback: String,
+    size: Dp,
+    shape: Shape,
+    rotation: Float,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .graphicsLayer { rotationZ = rotation }
+            .size(size)
+            .shadow(22.dp, shape, clip = false)
+            .clip(shape)
+            .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
+            .clickable(onClick = onClick),
+    ) {
+        Cover(url = url, fallbackText = fallback, size = size, shape = shape, px = CARD_ART_PX)
+    }
+}
+
+@Composable
+private fun TimeFootMetric(value: String, label: String, align: Alignment.Horizontal) {
+    Column(horizontalAlignment = align) {
         Text(
             text = value,
             fontFamily = SFProDisplay,
             fontWeight = FontWeight.W800,
-            fontSize = if (valueSize != null) valueSize.value.sp else 22.sp,
-            letterSpacing = (-0.5).sp,
+            fontSize = 24.sp,
+            letterSpacing = (-0.8).sp,
             color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(3.dp))
         Text(
             text = label,
             fontFamily = SFProDisplay,
             fontWeight = FontWeight.W500,
             fontSize = 12.sp,
-            color = Color.White.copy(alpha = 0.65f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            color = Color.White.copy(alpha = 0.62f),
         )
     }
 }
 
-// ── Slide 2: Top Artists Collectible Cards (#1–#5) ──────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 2: TOP ARTISTS COLLECTIBLE PASS (SPOTIFY WRAPPED V26 STYLE)
+// ═══════════════════════════════════════════════════════════════════════════
 
 private val ORDINALS = listOf("1ST", "2ND", "3RD", "4TH", "5TH")
-private val KICKERS = listOf("My Top Artist", "My #2 Artist", "My #3 Artist", "My #4 Artist", "My #5 Artist")
+private val ARTIST_KICKERS = listOf("My #1 Artist", "My #2 Artist", "My #3 Artist", "My #4 Artist", "My #5 Artist")
+
+private val ARTIST_PASS_BASES = listOf(
+    listOf(Color(0xFFA8D8EC), Color(0xFF6364E4), Color(0xFF5142D4), Color(0xFF5D5BE0)),
+    listOf(Color(0xFFB4DFF0), Color(0xFF615CE2), Color(0xFF4F41D2), Color(0xFF5A5AE0)),
+    listOf(Color(0xFFA2D4F4), Color(0xFF5F5AE4), Color(0xFF6A3AD0), Color(0xFF5B4BE0)),
+    listOf(Color(0xFFA8E4DF), Color(0xFF4F72DC), Color(0xFF4842CC), Color(0xFF5862DC)),
+    listOf(Color(0xFFC2D6F4), Color(0xFF6D52DE), Color(0xFF5E38C8), Color(0xFF624ED8)),
+)
 
 @Composable
 internal fun TopArtistsCardsSlide(
@@ -884,114 +1225,101 @@ internal fun TopArtistsCardsSlide(
 ) {
     val artists = remember(summary) { summary.artistRows(5) }
     if (artists.isEmpty()) return
-    val safeStart = activeIndex.coerceIn(0, artists.lastIndex)
-    val pagerState = rememberPagerState(initialPage = safeStart, pageCount = { artists.size })
+    val pagerState = rememberPagerState(
+        initialPage = activeIndex.coerceIn(0, artists.lastIndex),
+        pageCount = { artists.size },
+    )
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(pagerState.settledPage) {
-        onActiveIndexChange(pagerState.settledPage)
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage != activeIndex) {
+            onActiveIndexChange(pagerState.currentPage)
+        }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .displayCutoutPadding()
-            .padding(top = 68.dp, bottom = 92.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .twilightBackdrop(
+                topColor = Color(0xFF0E0D14),
+                midColor = Color(0xFF0E0D14),
+                bottomColor = Color(0xFF0E0D14),
+                bloomA = Triple(Offset(0.10f, 0.08f), 0.66f, Color(0xFF5446B2).copy(alpha = 0.50f)),
+                bloomB = Triple(Offset(0.92f, 0.92f), 0.66f, Color(0xFF4C40AE).copy(alpha = 0.52f)),
+            ),
     ) {
-        val currentIdx = pagerState.currentPage.coerceIn(0, artists.lastIndex)
-        Text(
-            text = "${KICKERS[currentIdx]} · ${labels.badgeLabel}",
-            fontFamily = SFProDisplay,
-            fontWeight = FontWeight.W700,
-            fontSize = 18.5.sp,
-            letterSpacing = (-0.3).sp,
-            color = Color.White.copy(alpha = 0.90f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 24.dp),
-        )
-        Spacer(Modifier.height(12.dp))
-
-        HorizontalPager(
-            state = pagerState,
-            contentPadding = PaddingValues(horizontal = 42.dp),
-            pageSpacing = 18.dp,
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(408.dp),
-        ) { idx ->
-            val artist = artists[idx]
-            val isCurrent = idx == pagerState.currentPage
-            val scale by animateFloatAsState(
-                targetValue = if (isCurrent) 1f else 0.93f,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "cardScale",
-            )
-            val tilt by animateFloatAsState(
-                targetValue = if (isCurrent) -1.6f else -2.5f,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "cardTilt",
-            )
-            val cardAlpha by animateFloatAsState(
-                targetValue = if (isCurrent) 1f else 0.72f,
-                animationSpec = tween(240),
-                label = "cardAlpha",
+                .fillMaxSize()
+                .displayCutoutPadding()
+                .padding(top = 60.dp, bottom = 82.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val safeIdx = pagerState.currentPage.coerceIn(0, artists.lastIndex)
+            Text(
+                text = ARTIST_KICKERS.getOrElse(safeIdx) { "My #${safeIdx + 1} Artist" },
+                fontFamily = SFProDisplay,
+                fontWeight = FontWeight.W800,
+                fontSize = 21.sp,
+                letterSpacing = 0.4.sp,
+                color = Color(0xFFC2BEF6),
+                textAlign = TextAlign.Center,
             )
 
-            ArtistCollectorCard(
-                artist = artist,
-                rankIndex = idx,
-                stripLabel = labels.stripLabel,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        rotationZ = tilt
-                        alpha = cardAlpha
-                    }
-                    .clickable {
-                        if (idx != pagerState.currentPage) {
-                            scope.launch { pagerState.animateScrollToPage(idx) }
-                        } else {
-                            onTapArtist(idx)
-                        }
-                    },
-            )
-        }
-
-        if (artists.size > 1) {
             Spacer(Modifier.height(14.dp))
-            Row(
+
+            HorizontalPager(
+                state = pagerState,
+                contentPadding = PaddingValues(horizontal = 42.dp),
+                pageSpacing = 18.dp,
                 modifier = Modifier
-                    .liquidGlass(RoundedCornerShape(999.dp))
-                    .padding(5.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                artists.indices.forEach { idx ->
-                    val selected = idx == pagerState.currentPage
-                    Box(
+                    .fillMaxWidth()
+                    .height(454.dp),
+            ) { idx ->
+                val isFocused = idx == pagerState.currentPage
+                val scale by animateFloatAsState(
+                    targetValue = if (isFocused) 1f else 0.92f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "artScale$idx",
+                )
+                val alpha by animateFloatAsState(
+                    targetValue = if (isFocused) 1f else 0.66f,
+                    animationSpec = tween(240),
+                    label = "artAlpha$idx",
+                )
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ArtistCollectorCard(
+                        artist = artists[idx],
+                        rankIndex = idx,
+                        labels = labels,
                         modifier = Modifier
-                            .height(34.dp)
-                            .width(44.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) Color.White else Color.Transparent)
-                            .clickable { scope.launch { pagerState.animateScrollToPage(idx) } },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "#${idx + 1}",
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W800,
-                            fontSize = 13.sp,
-                            color = if (selected) Color(0xFF09090C) else Color.White.copy(alpha = 0.72f),
-                        )
-                    }
+                            .width(314.dp)
+                            .height(430.dp)
+                            .graphicsLayer {
+                                rotationZ = 2.2f
+                                scaleX = scale
+                                scaleY = scale
+                                this.alpha = alpha
+                            }
+                            .clickable {
+                                if (isFocused) onTapArtist(idx)
+                                else scope.launch { pagerState.animateScrollToPage(idx) }
+                            },
+                    )
                 }
             }
+
+            Spacer(Modifier.height(8.dp))
+
+            RankSwitcherRow(
+                count = artists.size,
+                activeIndex = safeIdx,
+                onSelect = { target -> scope.launch { pagerState.animateScrollToPage(target) } },
+            )
         }
     }
 }
@@ -1000,155 +1328,201 @@ internal fun TopArtistsCardsSlide(
 internal fun ArtistCollectorCard(
     artist: ReplayRow,
     rankIndex: Int,
-    stripLabel: String,
+    labels: PeriodLabels,
     modifier: Modifier = Modifier,
+    largeShareScale: Boolean = false,
 ) {
-    val cardShape = RoundedCornerShape(topStart = 120.dp, topEnd = 22.dp, bottomEnd = 22.dp, bottomStart = 22.dp)
-    val baseGradient = remember {
-        Brush.linearGradient(
-            colors = listOf(
-                Color(0xFFF9D999),
-                Color(0xFF96D1F3),
-                Color(0xFF6E73E8),
-                Color(0xFF593DD4),
-                Color(0xFF68BEB4),
-            ),
-            start = Offset(0f, 0f),
-            end = Offset(900f, 1200f),
-        )
+    val cardShape = RoundedCornerShape(
+        topStart = if (largeShareScale) 148.dp else 136.dp,
+        topEnd = 18.dp,
+        bottomEnd = 18.dp,
+        bottomStart = 18.dp,
+    )
+    val baseColors = ARTIST_PASS_BASES[rankIndex % ARTIST_PASS_BASES.size]
+    val avatarSize = if (largeShareScale) 210.dp else 192.dp
+    val isLongName = artist.title.length > 14
+    val nameFontSize = when {
+        largeShareScale && isLongName -> 30.sp
+        largeShareScale -> 37.sp
+        isLongName -> 27.sp
+        else -> 34.sp
     }
 
     Box(
         modifier = modifier
             .shadow(28.dp, cardShape, clip = false)
             .clip(cardShape)
-            .background(baseGradient)
-            .border(1.2.dp, Color.White.copy(alpha = 0.34f), cardShape)
-            .drawBehind {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFFFFD685).copy(alpha = 0.72f), Color.Transparent),
-                        center = Offset(size.width * 0.14f, size.height * 0.08f),
-                        radius = size.width * 0.65f,
-                    ),
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF74EBB6).copy(alpha = 0.55f), Color.Transparent),
-                        center = Offset(size.width * 0.88f, size.height * 0.94f),
-                        radius = size.width * 0.6f,
-                    ),
-                )
-                val sparkles = listOf(
-                    0.14f to 0.62f, 0.22f to 0.71f, 0.31f to 0.56f, 0.18f to 0.79f,
-                    0.42f to 0.66f, 0.56f to 0.58f, 0.27f to 0.48f, 0.64f to 0.46f,
-                    0.11f to 0.69f, 0.49f to 0.42f,
-                )
-                sparkles.forEachIndexed { idx, (fx, fy) ->
-                    drawCircle(
-                        color = Color.White.copy(alpha = if (idx % 2 == 0) 0.55f else 0.35f),
-                        radius = (if (idx % 3 == 0) 1.6f else 1.1f).dp.toPx(),
-                        center = Offset(size.width * fx, size.height * fy),
-                    )
-                }
-            },
+            .background(Brush.linearGradient(colors = baseColors)),
     ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to Color(0xFFFBD586).copy(alpha = 0.88f),
+                    0.35f to Color(0xFFF8E5AC).copy(alpha = 0.62f),
+                    0.65f to Color(0xFFA4DEE8).copy(alpha = 0.34f),
+                    1.0f to Color.Transparent,
+                    center = Offset(size.width * 0.14f, size.height * 0.04f),
+                    radius = size.width * 0.82f,
+                ),
+                radius = size.width * 0.82f,
+                center = Offset(size.width * 0.14f, size.height * 0.04f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to Color(0xFFD4F2EC).copy(alpha = 0.72f),
+                    0.48f to Color(0xFF9ACEF2).copy(alpha = 0.32f),
+                    1.0f to Color.Transparent,
+                    center = Offset(size.width * 0.80f, size.height * 0.10f),
+                    radius = size.width * 0.66f,
+                ),
+                radius = size.width * 0.66f,
+                center = Offset(size.width * 0.80f, size.height * 0.10f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to Color(0xFF7CECBA).copy(alpha = 0.74f),
+                    0.48f to Color(0xFF6CCCCC).copy(alpha = 0.28f),
+                    1.0f to Color.Transparent,
+                    center = Offset(size.width * 0.82f, size.height * 0.98f),
+                    radius = size.width * 0.72f,
+                ),
+                radius = size.width * 0.72f,
+                center = Offset(size.width * 0.82f, size.height * 0.98f),
+            )
+
+            val stars = listOf(
+                Triple(0.14f, 0.58f, 1.6f), Triple(0.22f, 0.54f, 1.2f), Triple(0.28f, 0.56f, 1.8f),
+                Triple(0.34f, 0.52f, 1.1f), Triple(0.42f, 0.55f, 1.4f), Triple(0.19f, 0.63f, 1.2f),
+                Triple(0.26f, 0.66f, 1.6f), Triple(0.11f, 0.69f, 1.1f), Triple(0.16f, 0.73f, 1.5f),
+                Triple(0.24f, 0.75f, 1.1f), Triple(0.08f, 0.79f, 1.6f), Triple(0.14f, 0.83f, 1.2f),
+                Triple(0.31f, 0.71f, 1.4f), Triple(0.48f, 0.60f, 1.1f), Triple(0.56f, 0.52f, 1.3f),
+                Triple(0.38f, 0.68f, 1.0f), Triple(0.20f, 0.88f, 1.2f),
+            )
+            stars.forEachIndexed { i, (sx, sy, sr) ->
+                drawCircle(
+                    color = Color.White.copy(alpha = if (i % 3 == 0) 0.82f else 0.58f),
+                    radius = sr.dp.toPx(),
+                    center = Offset(sx * size.width, sy * size.height),
+                )
+            }
+        }
+
         Row(Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(start = 18.dp, end = 14.dp, top = 16.dp, bottom = 18.dp),
+                    .padding(start = 18.dp, end = 16.dp, top = 18.dp, bottom = 20.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(174.dp)
-                        .align(Alignment.CenterHorizontally)
+                        .size(avatarSize)
+                        .shadow(14.dp, CircleShape, clip = false)
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
-                                listOf(Color.White.copy(alpha = 0.92f), Color.White.copy(alpha = 0.28f)),
+                                listOf(Color.White.copy(alpha = 0.72f), Color.White.copy(alpha = 0.18f)),
                             ),
                         )
-                        .padding(3.dp),
+                        .padding(2.dp),
                 ) {
                     Cover(
                         url = artist.artworkUrl,
                         fallbackText = artist.title,
-                        size = 168.dp,
+                        size = avatarSize - 4.dp,
                         shape = CircleShape,
                         px = HEADER_ART_PX,
-                        modifier = Modifier.fillMaxSize(),
                     )
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Column(Modifier.fillMaxWidth()) {
                     Text(
                         text = artist.title,
                         fontFamily = ReplayHeavyFont,
                         fontWeight = FontWeight.W900,
-                        fontSize = 30.sp,
-                        lineHeight = 30.sp,
-                        letterSpacing = (-1.1).sp,
+                        fontSize = nameFontSize,
+                        lineHeight = nameFontSize * 1.08f,
+                        letterSpacing = 0.15.sp,
                         color = Color.White,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    HorizontalDivider(thickness = 1.5.dp, color = Color.White.copy(alpha = 0.82f))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(Modifier.weight(1.28f)) {
+                    Spacer(Modifier.height(13.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.5.dp)
+                            .background(Color.White.copy(alpha = 0.86f)),
+                    )
+                    Spacer(Modifier.height(11.dp))
+
+                    // Generously separated MINS LISTENED & PLAYS (never "Total Plays")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = if (largeShareScale) 16.dp else 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column {
                             Text(
-                                text = "MINUTES LISTENED",
+                                text = "MINS  LISTENED",
                                 fontFamily = SFProDisplay,
                                 fontWeight = FontWeight.W800,
-                                fontSize = 9.5.sp,
-                                letterSpacing = 0.8.sp,
-                                color = Color.White.copy(alpha = 0.86f),
+                                fontSize = 9.sp,
+                                letterSpacing = 0.85.sp,
+                                color = Color.White.copy(alpha = 0.92f),
                                 maxLines = 1,
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = minsNumberOnly(artist.ms),
-                                    fontFamily = ReplayHeavyFont,
-                                    fontWeight = FontWeight.W900,
-                                    fontSize = 22.sp,
-                                    letterSpacing = (-0.8).sp,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "mins",
-                                    fontFamily = SFProDisplay,
-                                    fontWeight = FontWeight.W700,
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    modifier = Modifier.padding(bottom = 2.dp),
-                                )
-                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(
+                                        SpanStyle(
+                                            fontFamily = ReplayHeavyFont,
+                                            fontWeight = FontWeight.W900,
+                                            fontSize = if (largeShareScale) 27.sp else 24.sp,
+                                            letterSpacing = (-0.3).sp,
+                                        ),
+                                    ) {
+                                        append(minsNumberOnly(artist.ms))
+                                    }
+                                    withStyle(
+                                        SpanStyle(
+                                            fontFamily = SFProDisplay,
+                                            fontWeight = FontWeight.W700,
+                                            fontSize = 12.sp,
+                                            color = Color.White.copy(alpha = 0.90f),
+                                        ),
+                                    ) {
+                                        append(" mins")
+                                    }
+                                },
+                                color = Color.White,
+                                maxLines = 1,
+                            )
                         }
-                        Column(Modifier.weight(0.72f)) {
+
+                        Column {
                             Text(
                                 text = "PLAYS",
                                 fontFamily = SFProDisplay,
                                 fontWeight = FontWeight.W800,
-                                fontSize = 9.5.sp,
-                                letterSpacing = 0.8.sp,
-                                color = Color.White.copy(alpha = 0.86f),
+                                fontSize = 9.sp,
+                                letterSpacing = 0.85.sp,
+                                color = Color.White.copy(alpha = 0.92f),
                                 maxLines = 1,
                             )
-                            Spacer(Modifier.height(2.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(
                                 text = grouped(artist.plays.toLong()),
                                 fontFamily = ReplayHeavyFont,
                                 fontWeight = FontWeight.W900,
-                                fontSize = 22.sp,
-                                letterSpacing = (-0.8).sp,
+                                fontSize = if (largeShareScale) 27.sp else 24.sp,
+                                letterSpacing = (-0.3).sp,
                                 color = Color.White,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -1157,1141 +1531,2310 @@ internal fun ArtistCollectorCard(
 
             Column(
                 modifier = Modifier
-                    .width(46.dp)
+                    .width(if (largeShareScale) 58.dp else 54.dp)
                     .fillMaxHeight()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.44f),
-                                Color.White.copy(alpha = 0.16f),
-                                Color.White.copy(alpha = 0.28f),
-                            ),
+                            0.00f to Color(0xFFE7F6EA),
+                            0.20f to Color(0xFFD2E7EC),
+                            0.48f to Color(0xFFA2A8E2),
+                            0.74f to Color(0xFF7B77D8),
+                            1.00f to Color(0xFF8CE0C5),
                         ),
                     )
-                    .drawBehind {
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.26f),
-                            start = Offset(0f, 0f),
-                            end = Offset(0f, size.height),
-                            strokeWidth = 1.dp.toPx(),
-                        )
-                    }
-                    .padding(vertical = 15.dp),
+                    .padding(top = 14.dp, bottom = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_logo),
-                        contentDescription = null,
-                        tint = Color(0xFF0B0B0F),
-                        modifier = Modifier.size(width = 21.dp, height = 14.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0B0B10)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_logo),
+                            contentDescription = null,
+                            tint = Color(0xFFDFF4EC),
+                            modifier = Modifier.size(width = 13.dp, height = 9.dp),
+                        )
+                    }
                     Text(
-                        text = stripLabel,
-                        fontFamily = ReplayHeavyFont,
-                        fontWeight = FontWeight.W900,
-                        fontSize = 13.5.sp,
-                        letterSpacing = (-0.3).sp,
-                        color = Color(0xFF0B0B0F),
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(fontWeight = FontWeight.W900)) {
+                                append(labels.stripYearTag)
+                            }
+                            append(" ")
+                            withStyle(SpanStyle(fontWeight = FontWeight.W700)) {
+                                append(labels.stripReplayWord)
+                            }
+                        },
+                        fontFamily = SFProDisplay,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = if (largeShareScale) 18.sp else 16.5.sp,
+                        letterSpacing = 0.2.sp,
+                        color = Color(0xFF0B0B10),
                         maxLines = 1,
-                        softWrap = false,
                         modifier = Modifier.rotateClockwise90(),
                     )
                 }
 
                 Text(
-                    text = "${ORDINALS.getOrElse(rankIndex) { "${rankIndex + 1}TH" }} TOP ARTIST",
+                    text = "${ORDINALS.getOrElse(rankIndex) { "${rankIndex + 1}TH" }}  TOP  ARTIST",
                     fontFamily = SFProDisplay,
                     fontWeight = FontWeight.W700,
                     fontSize = 9.sp,
-                    letterSpacing = 1.2.sp,
-                    color = Color(0xFF0B0B0F).copy(alpha = 0.78f),
+                    letterSpacing = 1.0.sp,
+                    color = Color(0xFF161628),
                     maxLines = 1,
-                    softWrap = false,
                     modifier = Modifier.rotateClockwise90(),
                 )
 
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(9.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .width(16.dp)
-                            .height(1.dp)
-                            .background(Color(0xFF0B0B0F).copy(alpha = 0.28f)),
-                    )
-                    Text(
-                        text = "ZEN",
-                        fontFamily = ReplayHeavyFont,
-                        fontWeight = FontWeight.W900,
-                        fontSize = 10.5.sp,
-                        letterSpacing = 1.2.sp,
-                        color = Color(0xFF0B0B0F).copy(alpha = 0.82f),
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.rotateClockwise90(),
-                    )
-                }
+                Box(
+                    Modifier
+                        .width(1.dp)
+                        .height(22.dp)
+                        .background(Color(0xFF0E0E1C).copy(alpha = 0.28f)),
+                )
+
+                Text(
+                    text = "ZEN",
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W800,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 1.0.sp,
+                    color = Color(0xFF121222),
+                    maxLines = 1,
+                    modifier = Modifier.rotateClockwise90(),
+                )
             }
         }
     }
 }
 
-// ── Slides 3, 4, 5: Butter-Smooth GPU Cover Mosaic Reveal (Zero Recomp) ─────
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 3: #1 / #2 / #3 SONG REVEAL — SHUFFLED MOSAIC + SWIPE CAROUSEL + LYRICS
+// ═══════════════════════════════════════════════════════════════════════════
 
-private const val MOSAIC_COLS = 5
-private const val MOSAIC_ROWS = 9
-private const val MOSAIC_COUNT = MOSAIC_COLS * MOSAIC_ROWS
-private const val MOSAIC_WINNER = 22
+private data class SongTheme(
+    val topBg: Color,
+    val midBg: Color,
+    val botBg: Color,
+    val bloom: Color,
+    val dot: Color,
+)
+
+private val SONG_THEMES = listOf(
+    SongTheme(Color(0xFF1B1C26), Color(0xFF111219), Color(0xFF0B0B10), Color(0xFF727698).copy(alpha = 0.42f), Color(0xFFF5D08A)),
+    SongTheme(Color(0xFF27150D), Color(0xFF160C0A), Color(0xFF0E0808), Color(0xFFB66230).copy(alpha = 0.46f), Color(0xFFF6C69C)),
+    SongTheme(Color(0xFF2E0810), Color(0xFF19060B), Color(0xFF0F0407), Color(0xFFA8162A).copy(alpha = 0.56f), Color(0xFFF4A8B2)),
+)
 
 @Composable
-internal fun SongMosaicRevealSlide(
+internal fun SongRevealCarouselSlide(
     summary: ReplaySummary,
     labels: PeriodLabels,
-    rank: Int,
-    songIndex: Int,
+    activeIndex: Int,
     isCurrent: Boolean,
     replaySeed: Int,
+    onActiveIndexChange: (Int) -> Unit,
     onTapCover: (Song) -> Unit,
     staticSettled: Boolean = false,
 ) {
-    val entry = summary.songs.getOrNull(songIndex) ?: return
-    val song = entry.song
-    val isGold = rank == 1
+    val top3 = remember(summary) { summary.songs.take(3) }
+    if (top3.isEmpty()) return
+    val pagerState = rememberPagerState(
+        initialPage = activeIndex.coerceIn(0, top3.lastIndex),
+        pageCount = { top3.size },
+    )
+    val scope = rememberCoroutineScope()
 
-    val tiles = remember(summary, songIndex) {
-        val pool = buildList {
-            summary.songs.take(24).forEach { it.song.thumbnailUrl?.let(::add) }
-            summary.albums.take(10).forEach { it.artworkUrl?.let(::add) }
-        }
-        List(MOSAIC_COUNT) { i ->
-            if (i == MOSAIC_WINNER) song.thumbnailUrl
-            else if (pool.isEmpty()) null
-            else pool[(i * 11 + rank * 7 + ((i * i) % 5)) % pool.size]
+    LaunchedEffect(pagerState.currentPage) {
+        if (!staticSettled && pagerState.currentPage != activeIndex) {
+            onActiveIndexChange(pagerState.currentPage)
         }
     }
 
-    val schedule = remember(songIndex, replaySeed) {
-        val rng = Random(rank * 997 + replaySeed * 37)
-        val first = FloatArray(MOSAIC_COUNT) { idx ->
-            if (idx == MOSAIC_WINNER) -1f else rng.nextFloat() * 0.44f
-        }
-        val second = FloatArray(MOSAIC_COUNT) { idx ->
-            if (idx == MOSAIC_WINNER) -1f else 0.24f + rng.nextFloat() * 0.34f
-        }
-        first to second
-    }
-
-    val progress = remember(songIndex, staticSettled) { Animatable(if (staticSettled) 1f else 0f) }
-    var revealed by remember(songIndex, staticSettled) { mutableStateOf(staticSettled) }
+    var mosaicSettled by remember(staticSettled, replaySeed) { mutableStateOf(staticSettled) }
+    var pulsingCells by remember { mutableStateOf(emptySet<Int>()) }
+    var winnerPop by remember { mutableStateOf(false) }
 
     LaunchedEffect(isCurrent, replaySeed, staticSettled) {
         if (staticSettled) {
-            progress.snapTo(1f)
-            revealed = true
+            mosaicSettled = true
             return@LaunchedEffect
         }
-        if (!isCurrent) {
-            revealed = false
-            progress.snapTo(0f)
-            return@LaunchedEffect
+        if (!isCurrent) return@LaunchedEffect
+        mosaicSettled = false
+        winnerPop = false
+        val rng = Random(System.currentTimeMillis())
+        repeat(6) {
+            val picks = buildSet {
+                while (size < 7) {
+                    val r = rng.nextInt(45)
+                    if (r != 22) add(r)
+                }
+            }
+            pulsingCells = picks
+            delay(130L)
         }
-        revealed = false
-        progress.snapTo(0f)
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 3_600, easing = LinearEasing),
-        )
-        revealed = true
+        pulsingCells = emptySet()
+        winnerPop = true
+        delay(300L)
+        winnerPop = false
+        mosaicSettled = true
     }
 
-    val tileShape = RoundedCornerShape(9.dp)
+    val safeIdx = (if (staticSettled) activeIndex else pagerState.currentPage).coerceIn(0, top3.lastIndex)
+    val theme = SONG_THEMES[safeIdx % SONG_THEMES.size]
+    val animTop by animateColorAsState(theme.topBg, tween(420), label = "songTop")
+    val animMid by animateColorAsState(theme.midBg, tween(420), label = "songMid")
+    val animBot by animateColorAsState(theme.botBg, tween(420), label = "songBot")
+    val animBloom by animateColorAsState(theme.bloom, tween(420), label = "songBloom")
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 10.dp)
-                .graphicsLayer {
-                    val t = progress.value
-                    val fade = ((t - 0.80f) / 0.16f).coerceIn(0f, 1f)
-                    alpha = 1f - 0.80f * easeOutCubicLocal(fade)
-                    val s = 1f + 0.06f * easeOutCubicLocal(fade)
-                    scaleX = s
-                    scaleY = s
-                },
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (row in 0 until MOSAIC_ROWS) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for (col in 0 until MOSAIC_COLS) {
-                        val idx = row * MOSAIC_COLS + col
-                        val isWinner = idx == MOSAIC_WINNER
-                        val p1 = schedule.first[idx]
-                        val p2 = schedule.second[idx]
+    val mosaicArts = remember(summary) {
+        val pool = summary.songs.take(8).mapNotNull { it.song.thumbnailUrl }.distinct()
+        List(45) { idx ->
+            val row = idx / 5
+            val col = idx % 5
+            val pick = (col * 2 + row * 3 + (row % 2)) % pool.size.coerceAtLeast(1)
+            pool.getOrNull(pick)
+        }
+    }
 
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .zIndex(if (isWinner) 12f else 0f)
-                                .graphicsLayer {
-                                    val t = progress.value
-                                    if (isWinner) {
-                                        val lock = easeOutBackLocal(((t - 0.66f) / 0.16f).coerceIn(0f, 1f))
-                                        val fadeOut = easeOutCubicLocal(((t - 0.82f) / 0.11f).coerceIn(0f, 1f))
-                                        val s = (0.96f + 1.04f * lock) * (1f + 0.12f * fadeOut)
-                                        scaleX = s
-                                        scaleY = s
-                                        alpha = (0.55f + 0.45f * lock) * (1f - fadeOut)
-                                    } else {
-                                        val w1 = ((t - p1) / 0.24f).let { u ->
-                                            if (u in 0f..1f) sin(u * PI.toFloat()) else 0f
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .twilightBackdrop(
+                topColor = animTop,
+                midColor = animMid,
+                bottomColor = animBot,
+                bloomA = Triple(Offset(0.50f, 0.36f), 0.72f, animBloom),
+                bloomB = Triple(Offset(0.50f, 0.85f), 0.45f, Color.Transparent),
+            ),
+    ) {
+        val mosaicAlpha by animateFloatAsState(
+            targetValue = if (mosaicSettled) 0f else 0.94f,
+            animationSpec = tween(420),
+            label = "mosaicAlpha",
+        )
+        if (mosaicAlpha > 0.01f) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 6.dp, vertical = 10.dp)
+                    .graphicsLayer { alpha = mosaicAlpha },
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (r in 0 until 9) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (c in 0 until 5) {
+                            val idx = r * 5 + c
+                            val isWin = idx == 22 && winnerPop
+                            val isPulse = idx in pulsingCells
+                            val artUrl = if (idx == 22) top3[safeIdx].song.thumbnailUrl else mosaicArts[idx]
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .graphicsLayer {
+                                        val sc = when {
+                                            isWin -> 1.52f
+                                            isPulse -> 1.06f
+                                            else -> 1f
                                         }
-                                        val w2 = ((t - p2) / 0.22f).let { u ->
-                                            if (u in 0f..1f) sin(u * PI.toFloat()) else 0f
+                                        scaleX = sc
+                                        scaleY = sc
+                                        alpha = when {
+                                            isWin -> 1f
+                                            isPulse -> 0.96f
+                                            else -> 0.46f
                                         }
-                                        val wave = maxOf(w1, w2)
-                                        val dim = easeOutCubicLocal(((t - 0.64f) / 0.15f).coerceIn(0f, 1f))
-                                        val s = (0.96f + 0.22f * wave) * (1f - 0.08f * dim)
-                                        scaleX = s
-                                        scaleY = s
-                                        alpha = (0.36f + 0.64f * wave) * (1f - 0.68f * dim)
                                     }
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF0E0D16)),
+                            ) {
+                                if (artUrl != null) {
+                                    Cover(
+                                        url = artUrl,
+                                        fallbackText = "",
+                                        size = 96.dp,
+                                        shape = RoundedCornerShape(8.dp),
+                                        px = ROW_ART_PX,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
                                 }
-                                .clip(tileShape)
-                                .background(Color(0xFF141418))
-                                .border(
-                                    width = if (isWinner) 1.4.dp else 0.5.dp,
-                                    color = if (isWinner) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.10f),
-                                    shape = tileShape,
-                                ),
-                        ) {
-                            val artUrl = tiles[idx]
-                            if (artUrl != null) {
-                                AsyncImage(
-                                    model = artUrl.artworkAt(ROW_ART_PX),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
                             }
                         }
                     }
                 }
             }
         }
+
+        val fgAlpha by animateFloatAsState(
+            targetValue = if (mosaicSettled) 1f else 0f,
+            animationSpec = tween(400),
+            label = "songFgAlpha",
+        )
+        val fgScale by animateFloatAsState(
+            targetValue = if (mosaicSettled) 1f else 0.88f,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "songFgScale",
+        )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (staticSettled) Modifier else Modifier.displayCutoutPadding())
                 .padding(
-                    top = if (staticSettled) 36.dp else 74.dp,
-                    bottom = if (staticSettled) 52.dp else 94.dp,
-                    start = 24.dp,
-                    end = 24.dp,
+                    top = if (staticSettled) 76.dp else 64.dp,
+                    bottom = if (staticSettled) 36.dp else 82.dp,
                 )
                 .graphicsLayer {
-                    val raw = ((progress.value - 0.81f) / 0.19f).coerceIn(0f, 1f)
-                    val eased = easeOutBackLocal(raw)
-                    alpha = easeOutCubicLocal((raw * 1.45f).coerceAtMost(1f))
-                    val s = 0.76f + 0.24f * eased
-                    scaleX = s
-                    scaleY = s
-                    translationY = (1f - easeOutCubicLocal(raw)) * 18.dp.toPx()
+                    alpha = fgAlpha
+                    scaleX = fgScale
+                    scaleY = fgScale
                 },
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            RankBadgePill(text = "#$rank SONG · ${labels.badgeLabel.uppercase(Locale.ROOT)}", isGold = isGold)
-            Spacer(Modifier.height(18.dp))
-            Box(
-                modifier = Modifier
-                    .size(220.dp)
-                    .shadow(if (isGold) 36.dp else 28.dp, RoundedCornerShape(26.dp), clip = false)
-                    .clip(RoundedCornerShape(26.dp))
-                    .border(
-                        width = if (isGold) 2.dp else 1.2.dp,
-                        color = if (isGold) Color(0xFFFFE08A).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.24f),
-                        shape = RoundedCornerShape(26.dp),
-                    )
-                    .clickable(enabled = revealed && !staticSettled) { onTapCover(song) },
-            ) {
-                Cover(
-                    url = song.thumbnailUrl,
-                    fallbackText = song.title,
-                    size = 220.dp,
-                    shape = RoundedCornerShape(26.dp),
-                    px = HEADER_ART_PX,
-                )
-            }
-            Spacer(Modifier.height(18.dp))
-            Text(
-                text = song.title,
-                fontFamily = ReplayHeavyFont,
-                fontWeight = FontWeight.W900,
-                fontSize = 29.sp,
-                lineHeight = 31.sp,
-                letterSpacing = (-0.9).sp,
-                color = Color.White,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(5.dp))
-            Text(
-                text = song.artist,
-                fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W500,
-                fontSize = 15.5.sp,
-                color = Color.White.copy(alpha = 0.74f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(18.dp))
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                HeroStatBox(grouped(entry.plays.toLong()), "Total plays", Modifier.weight(1f))
-                HeroStatBox(minsNumberOnly(entry.ms), "Minutes listened", Modifier.weight(1f))
-            }
-            song.albumName?.takeIf { it.isNotBlank() }?.let { albumName ->
-                Spacer(Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .liquidGlass(RoundedCornerShape(999.dp))
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(theme.dot))
                     Text(
-                        text = albumName,
+                        text = "#${safeIdx + 1} SONG · ${labels.eyebrowLabel}",
                         fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W500,
-                        fontSize = 12.5.sp,
-                        color = Color.White.copy(alpha = 0.65f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 11.5.sp,
+                        letterSpacing = 1.4.sp,
+                        color = Color.White.copy(alpha = 0.82f),
+                    )
+                }
+                if (!staticSettled && top3.size > 1) {
+                    RankSwitcherRow(
+                        count = top3.size,
+                        activeIndex = safeIdx,
+                        onSelect = { target -> scope.launch { pagerState.animateScrollToPage(target) } },
                     )
                 }
             }
+
+            if (staticSettled) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SongPosterPane(
+                        entry = top3[safeIdx],
+                        auraColor = theme.bloom,
+                        forShare = true,
+                        onTapCover = {},
+                    )
+                }
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) { idx ->
+                    val paneTheme = SONG_THEMES[idx % SONG_THEMES.size]
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        SongPosterPane(
+                            entry = top3[idx],
+                            auraColor = paneTheme.bloom,
+                            forShare = false,
+                            onTapCover = { onTapCover(top3[idx].song) },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(2.dp))
         }
     }
 }
 
-// ── Slides 7, 8, 9: Albums Sleeve Pull + Spinning Vinyl Reveal ──────────────
-
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AlbumVinylRevealSlide(
-    summary: ReplaySummary,
-    labels: PeriodLabels,
-    palette: MeshPalette,
-    rank: Int,
-    albumIndex: Int,
-    isCurrent: Boolean,
-    replaySeed: Int,
-    onTapAlbum: () -> Unit,
-    staticSettled: Boolean = false,
+private fun SongPosterPane(
+    entry: RankedSong,
+    auraColor: Color,
+    forShare: Boolean,
+    onTapCover: () -> Unit,
 ) {
-    val album = summary.albums.getOrNull(albumIndex) ?: return
-    val isGold = rank == 1
-    val labelTint = remember(palette) { accentColorFromPalette(palette) }
-    val albumSongs = remember(summary, album.title) {
-        summary.songs.filter { it.song.albumName.equals(album.title, ignoreCase = true) }
-    }
+    val context = LocalContext.current
+    var lyricLines by remember(entry.song.videoId) { mutableStateOf<List<String>>(emptyList()) }
+    var lyricStep by remember(entry.song.videoId) { mutableIntStateOf(0) }
 
-    var sleeveEntered by remember(albumIndex, staticSettled) { mutableStateOf(staticSettled) }
-    var vinylOut by remember(albumIndex, staticSettled) { mutableStateOf(staticSettled) }
-
-    LaunchedEffect(isCurrent, replaySeed, staticSettled) {
-        if (staticSettled) {
-            sleeveEntered = true
-            vinylOut = true
-            return@LaunchedEffect
+    LaunchedEffect(entry.song.videoId) {
+        if (!AppSettings.syncedLyrics.value) return@LaunchedEffect
+        val fetched = withContext(Dispatchers.IO) {
+            withTimeoutOrNull(4_500L) {
+                runCatching {
+                    val embedded = entry.song.localUri?.let { EmbeddedLyrics.forUri(context, it) }
+                    val lines = embedded ?: LyricsRepository.lyrics(
+                        videoId = entry.song.videoId,
+                        title = entry.song.title,
+                        artist = entry.song.artist,
+                        durationMs = entry.song.durationText.durationMillis().takeIf { it > 0L } ?: 210_000L,
+                        album = entry.song.albumName,
+                        sources = AppSettings.lyricsSources.value,
+                        order = AppSettings.lyricsSourceOrder.value,
+                    )?.lines
+                    lines.orEmpty()
+                        .filter { !it.isGap && it.text.trim().length in 18..96 }
+                        .map { "“${it.text.trim()}”" }
+                        .distinct()
+                        .take(8)
+                }.getOrNull()
+            }
         }
-        if (!isCurrent) {
-            sleeveEntered = false
-            vinylOut = false
-            return@LaunchedEffect
+        if (!fetched.isNullOrEmpty()) {
+            lyricLines = fetched
         }
-        sleeveEntered = false
-        vinylOut = false
-        delay(60L)
-        sleeveEntered = true
-        delay(440L)
-        vinylOut = true
     }
 
-    val spinAngle = if (staticSettled) {
-        24f
-    } else {
-        val spinTransition = rememberInfiniteTransition(label = "vinylSpin")
-        val deg by spinTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(4600, easing = LinearEasing), RepeatMode.Restart),
-            label = "vinylDeg",
-        )
-        if (isCurrent && vinylOut) deg else 0f
-    }
-
-    val sleeveOffsetY by animateDpAsState(
-        targetValue = if (sleeveEntered) 0.dp else 44.dp,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
-        label = "sleeveY",
-    )
-    val sleeveOffsetX by animateDpAsState(
-        targetValue = if (vinylOut) (-34).dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow),
-        label = "sleeveX",
-    )
-    val sleeveScale by animateFloatAsState(
-        targetValue = if (sleeveEntered) 1f else 0.86f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
-        label = "sleeveScale",
-    )
-    val sleeveAlpha by animateFloatAsState(
-        targetValue = if (sleeveEntered) 1f else 0f,
-        animationSpec = tween(380),
-        label = "sleeveAlpha",
-    )
-    val vinylOffsetX by animateDpAsState(
-        targetValue = if (vinylOut) 70.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow),
-        label = "vinylX",
-    )
-    val vinylAlpha by animateFloatAsState(
-        targetValue = if (vinylOut) 1f else 0f,
-        animationSpec = tween(420),
-        label = "vinylAlpha",
-    )
-    val metaAlpha by animateFloatAsState(
-        targetValue = if (vinylOut) 1f else 0f,
-        animationSpec = tween(460, delayMillis = if (staticSettled) 0 else 90),
-        label = "metaAlpha",
-    )
-    val metaOffsetY by animateDpAsState(
-        targetValue = if (vinylOut) 0.dp else 16.dp,
-        animationSpec = tween(480, delayMillis = if (staticSettled) 0 else 90, easing = FastOutSlowInEasing),
-        label = "metaY",
-    )
+    val displayedLyric = lyricLines.getOrNull(lyricStep % lyricLines.size.coerceAtLeast(1))
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .then(if (staticSettled) Modifier else Modifier.displayCutoutPadding())
-            .padding(
-                top = if (staticSettled) 36.dp else 74.dp,
-                bottom = if (staticSettled) 52.dp else 94.dp,
-                start = 24.dp,
-                end = 24.dp,
-            ),
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
     ) {
-        Box(Modifier.graphicsLayer { alpha = metaAlpha }) {
-            RankBadgePill(text = "#$rank ALBUM · ${labels.badgeLabel.uppercase(Locale.ROOT)}", isGold = isGold)
-        }
-        Spacer(Modifier.height(18.dp))
-
         Box(
             modifier = Modifier
-                .size(194.dp)
-                .clickable(enabled = vinylOut && !staticSettled) { onTapAlbum() },
+                .size(286.dp)
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to auraColor.copy(alpha = 0.56f),
+                            0.62f to auraColor.copy(alpha = 0.18f),
+                            1.0f to Color.Transparent,
+                            center = center,
+                            radius = size.minDimension * 0.62f,
+                        ),
+                        radius = size.minDimension * 0.62f,
+                        center = center,
+                    )
+                },
             contentAlignment = Alignment.Center,
         ) {
+            val shape = RoundedCornerShape(22.dp)
             Box(
                 modifier = Modifier
-                    .size(178.dp)
-                    .graphicsLayer {
-                        translationX = vinylOffsetX.toPx()
-                        alpha = vinylAlpha
+                    .size(248.dp)
+                    .shadow(26.dp, shape, clip = false)
+                    .clip(shape)
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
+                    .clickable(enabled = !forShare) {
+                        if (lyricLines.size > 1) lyricStep = (lyricStep + 1) % lyricLines.size
+                        onTapCover()
                     },
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { rotationZ = spinAngle },
-                ) {
-                    val r = size.minDimension / 2f
-                    drawCircle(color = Color(0xFF0B0B0E), radius = r)
-                    var groove = r * 0.42f
-                    while (groove < r * 0.96f) {
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.055f),
-                            radius = groove,
-                            style = Stroke(width = 1.dp.toPx()),
-                        )
-                        groove += 4.2.dp.toPx()
-                    }
-                    drawCircle(color = Color.White.copy(alpha = 0.12f), radius = r - 1.5.dp.toPx(), style = Stroke(1.dp.toPx()))
-                    drawCircle(color = Color.White.copy(alpha = 0.08f), radius = r * 0.44f, style = Stroke(1.dp.toPx()))
-                    val labelR = r * 0.36f
-                    drawCircle(color = Color.Black.copy(alpha = 0.6f), radius = labelR + 2.dp.toPx())
-                    drawCircle(color = labelTint, radius = labelR)
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.45f),
-                        radius = labelR * 0.78f,
-                        style = Stroke(
-                            width = 1.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
-                        ),
-                    )
-                    drawCircle(color = Color.White.copy(alpha = 0.34f), radius = 7.dp.toPx())
-                    drawCircle(color = Color(0xFF09090C), radius = 5.5.dp.toPx())
-                }
-                Canvas(Modifier.fillMaxSize()) {
-                    drawCircle(
-                        brush = Brush.sweepGradient(
-                            0.00f to Color.White.copy(alpha = 0.20f),
-                            0.12f to Color.Transparent,
-                            0.35f to Color.Transparent,
-                            0.50f to Color.White.copy(alpha = 0.15f),
-                            0.64f to Color.Transparent,
-                            0.88f to Color.Transparent,
-                            1.00f to Color.White.copy(alpha = 0.20f),
-                        ),
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(194.dp)
-                    .graphicsLayer {
-                        translationX = sleeveOffsetX.toPx()
-                        translationY = sleeveOffsetY.toPx()
-                        scaleX = sleeveScale
-                        scaleY = sleeveScale
-                        alpha = sleeveAlpha
-                    }
-                    .shadow(28.dp, RoundedCornerShape(18.dp), clip = false)
-                    .clip(RoundedCornerShape(18.dp))
-                    .border(
-                        width = if (isGold) 1.5.dp else 1.dp,
-                        color = if (isGold) Color(0xFFFFE08A).copy(alpha = 0.48f) else Color.White.copy(alpha = 0.20f),
-                        shape = RoundedCornerShape(18.dp),
-                    ),
             ) {
                 Cover(
-                    url = album.artworkUrl,
-                    fallbackText = album.title,
-                    size = 194.dp,
-                    shape = RoundedCornerShape(18.dp),
+                    url = entry.song.thumbnailUrl,
+                    fallbackText = entry.song.title,
+                    size = 248.dp,
+                    shape = shape,
                     px = HEADER_ART_PX,
                 )
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                0.0f to Color.White.copy(alpha = 0.22f),
-                                0.03f to Color.Black.copy(alpha = 0.22f),
-                                0.07f to Color.Transparent,
-                            ),
-                        ),
-                )
             }
         }
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(8.dp))
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    alpha = metaAlpha
-                    translationY = metaOffsetY.toPx()
-                },
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = album.title,
-                fontFamily = ReplayHeavyFont,
-                fontWeight = FontWeight.W900,
-                fontSize = 29.sp,
-                lineHeight = 31.sp,
-                letterSpacing = (-0.9).sp,
-                color = Color.White,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            album.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = sub,
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W500,
-                    fontSize = 15.5.sp,
-                    color = Color.White.copy(alpha = 0.74f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                HeroStatBox(grouped(album.plays.toLong()), "Total plays", Modifier.weight(1f))
-                HeroStatBox(minsNumberOnly(album.ms), "Minutes listened", Modifier.weight(1f))
-            }
-            if (isGold && albumSongs.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    albumSongs.take(3).forEach { ranked ->
-                        Box(
-                            modifier = Modifier
-                                .liquidGlass(RoundedCornerShape(999.dp))
-                                .padding(horizontal = 13.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = ranked.song.title,
-                                fontFamily = SFProDisplay,
-                                fontWeight = FontWeight.W600,
-                                fontSize = 11.5.sp,
-                                color = Color.White.copy(alpha = 0.90f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RankBadgePill(text: String, isGold: Boolean) {
-    val shape = RoundedCornerShape(999.dp)
-    Box(
-        modifier = if (isGold) {
-            Modifier
-                .clip(shape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFFFFD666).copy(alpha = 0.30f), Color(0xFFFF5E76).copy(alpha = 0.26f)),
-                    ),
-                )
-                .border(1.dp, Color(0xFFFFE082).copy(alpha = 0.55f), shape)
-                .padding(horizontal = 16.dp, vertical = 7.dp)
-        } else {
-            Modifier
-                .liquidGlass(shape)
-                .padding(horizontal = 16.dp, vertical = 7.dp)
-        },
-    ) {
         Text(
-            text = text,
+            text = entry.song.title,
             fontFamily = SFProDisplay,
-            fontWeight = FontWeight.W700,
-            fontSize = 11.5.sp,
-            letterSpacing = 1.sp,
-            color = if (isGold) Color(0xFFFFE8A3) else Color.White,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun HeroStatBox(value: String, label: String, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .liquidGlass(RoundedCornerShape(24.dp))
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            text = value,
-            fontFamily = ReplayHeavyFont,
-            fontWeight = FontWeight.W900,
-            fontSize = 24.sp,
-            letterSpacing = (-0.6).sp,
+            fontWeight = FontWeight.W800,
+            fontSize = 31.sp,
+            lineHeight = 33.sp,
+            letterSpacing = (-1.1).sp,
             color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = entry.song.artist,
+            fontFamily = SFProDisplay,
+            fontWeight = FontWeight.W500,
+            fontSize = 16.sp,
+            color = Color.White.copy(alpha = 0.66f),
+            textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(10.dp))
         Text(
-            text = label,
+            text = buildAnnotatedString {
+                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
+                    append("${grouped(entry.plays.toLong())} plays")
+                }
+                append("  ·  ")
+                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
+                    append("${minsNumberOnly(entry.ms)} minutes")
+                }
+            },
             fontFamily = SFProDisplay,
-            fontWeight = FontWeight.W600,
-            fontSize = 11.5.sp,
-            color = Color.White.copy(alpha = 0.65f),
-            maxLines = 1,
+            fontSize = 13.5.sp,
+            color = Color.White.copy(alpha = 0.56f),
         )
-    }
-}
 
-// ── Slides 6 & 10: Stacked Top 5 Lists (Songs & Albums) ─────────────────────
-
-@Composable
-internal fun StackedTopListSlide(
-    eyebrow: String,
-    heading: String,
-    rows: List<ReplayRow>,
-    onTapRow: (Int) -> Unit,
-    forShare: Boolean = false,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
-            .padding(
-                top = if (forShare) 36.dp else 74.dp,
-                bottom = if (forShare) 52.dp else 94.dp,
-                start = 24.dp,
-                end = 24.dp,
-            ),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            text = eyebrow,
-            fontFamily = SFProDisplay,
-            fontWeight = FontWeight.W700,
-            fontSize = 11.sp,
-            letterSpacing = 1.4.sp,
-            color = Color.White.copy(alpha = 0.54f),
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = heading,
-            fontFamily = SFProDisplay,
-            fontWeight = FontWeight.W800,
-            fontSize = 25.sp,
-            letterSpacing = (-0.5).sp,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(16.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            rows.forEachIndexed { idx, row ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable(enabled = !forShare) { onTapRow(idx) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+        if (displayedLyric != null) {
+            Spacer(Modifier.height(18.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .clickable(enabled = !forShare && lyricLines.size > 1) {
+                        lyricStep = (lyricStep + 1) % lyricLines.size
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = displayedLyric,
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W600,
+                    fontSize = 15.sp,
+                    lineHeight = 21.sp,
+                    letterSpacing = (-0.2).sp,
+                    color = Color.White.copy(alpha = 0.84f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!forShare && lyricLines.size > 1) {
                     Text(
-                        text = "${row.rank}",
+                        text = "Tap lyric to change",
                         fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W700,
-                        fontSize = 15.sp,
-                        color = Color.White.copy(alpha = 0.56f),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.width(22.dp),
+                        fontWeight = FontWeight.W500,
+                        fontSize = 11.sp,
+                        letterSpacing = 0.3.sp,
+                        color = Color.White.copy(alpha = 0.36f),
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Cover(
-                        url = row.artworkUrl,
-                        fallbackText = row.title,
-                        size = 60.dp,
-                        shape = RoundedCornerShape(10.dp),
-                        px = CARD_ART_PX,
-                        elevated = true,
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = row.title,
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W800,
-                            fontSize = 17.sp,
-                            letterSpacing = (-0.3).sp,
-                            color = if (idx == 0) Color.White else Color.White.copy(alpha = 0.90f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        row.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
-                            Text(
-                                text = sub,
-                                fontFamily = SFProDisplay,
-                                fontWeight = FontWeight.W400,
-                                fontSize = 13.sp,
-                                color = Color.White.copy(alpha = 0.68f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "${grouped(row.plays.toLong())} plays · ${formatMinsOnly(row.ms)}",
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W600,
-                            fontSize = 11.5.sp,
-                            color = Color.White.copy(alpha = 0.48f),
-                            maxLines = 1,
-                        )
-                    }
                 }
             }
         }
     }
 }
 
-// ── Slide 11: Interactive Top Genres (With Graceful Sync Fallback) ──────────
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 4: TOP 5 SONGS — SOLID MATTE HERO SPOTLIGHT + SCULPTED CHART (ZERO GLASS)
+// ═══════════════════════════════════════════════════════════════════════════
 
-@OptIn(ExperimentalLayoutApi::class)
+private val TOP_SONG_BLOOMS = listOf(
+    Triple(Color(0xFF220B15), Color(0xFFA42244).copy(alpha = 0.54f), Color(0xFF5C2A86).copy(alpha = 0.46f)),
+    Triple(Color(0xFF26120D), Color(0xFFB65C2A).copy(alpha = 0.50f), Color(0xFF702C5C).copy(alpha = 0.44f)),
+    Triple(Color(0xFF2C0811), Color(0xFFB21630).copy(alpha = 0.58f), Color(0xFF542272).copy(alpha = 0.46f)),
+    Triple(Color(0xFF0D2126), Color(0xFF1E7E80).copy(alpha = 0.50f), Color(0xFF384AA2).copy(alpha = 0.46f)),
+    Triple(Color(0xFF1B0F30), Color(0xFF7C3ADE).copy(alpha = 0.52f), Color(0xFFBC307A).copy(alpha = 0.46f)),
+)
+
 @Composable
-internal fun TopGenresSlide(
+internal fun TopSongsBillboardSlide(
     summary: ReplaySummary,
     labels: PeriodLabels,
-    activeGenreIndex: Int,
     muted: Boolean,
-    onSelectGenre: (Int) -> Unit,
-    forShare: Boolean = false,
+    isCurrent: Boolean,
+    onTapSong: (Song) -> Unit,
 ) {
-    val genres = remember(summary) { resolvedGenresFor(summary) }
-    val totalMs = remember(genres) { genres.sumOf { it.ms }.coerceAtLeast(1L) }
+    val rows = remember(summary) { summary.songRows(5) }
+    if (rows.isEmpty()) return
+    var spotlightIdx by remember(summary) { mutableIntStateOf(0) }
+    val safeSpot = spotlightIdx.coerceIn(0, rows.lastIndex)
+    val spot = rows[safeSpot]
+    val maxMs = rows.first().ms.coerceAtLeast(1L)
 
-    Column(
+    val barProgress = remember(summary) { Animatable(0f) }
+    LaunchedEffect(isCurrent, summary) {
+        if (isCurrent) {
+            barProgress.snapTo(0f)
+            barProgress.animateTo(1f, tween(760, easing = FastOutSlowInEasing))
+        }
+    }
+
+    val (topBg, bloomA, bloomB) = TOP_SONG_BLOOMS[safeSpot % TOP_SONG_BLOOMS.size]
+    val animTop by animateColorAsState(topBg, tween(420), label = "tsTop")
+    val animBloomA by animateColorAsState(bloomA, tween(420), label = "tsBA")
+    val animBloomB by animateColorAsState(bloomB, tween(420), label = "tsBB")
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
-            .padding(
-                top = if (forShare) 36.dp else 74.dp,
-                bottom = if (forShare) 52.dp else 94.dp,
-                start = 24.dp,
-                end = 24.dp,
+            .twilightBackdrop(
+                topColor = animTop,
+                midColor = Color(0xFF140914),
+                bottomColor = Color(0xFF0C070E),
+                bloomA = Triple(Offset(0.14f, 0.12f), 0.72f, animBloomA),
+                bloomB = Triple(Offset(0.88f, 0.76f), 0.66f, animBloomB),
             ),
-        verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text = labels.eyebrowLabel,
-            fontFamily = SFProDisplay,
-            fontWeight = FontWeight.W700,
-            fontSize = 11.sp,
-            letterSpacing = 1.4.sp,
-            color = Color.White.copy(alpha = 0.54f),
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "Your top genres",
-            fontFamily = SFProDisplay,
-            fontWeight = FontWeight.W800,
-            fontSize = 25.sp,
-            letterSpacing = (-0.5).sp,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(18.dp))
-
-        if (genres.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .liquidGlass(RoundedCornerShape(28.dp))
-                    .padding(horizontal = 22.dp, vertical = 26.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = "Genres are still syncing",
-                    fontFamily = ReplayHeavyFont,
-                    fontWeight = FontWeight.W900,
-                    fontSize = 22.sp,
-                    letterSpacing = (-0.5).sp,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Artist genre metadata hasn't finished loading for this period yet. Check back shortly after listening.",
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W400,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    color = Color.White.copy(alpha = 0.68f),
-                    textAlign = TextAlign.Center,
-                )
-                val artists = summary.artists.take(4)
-                if (artists.isNotEmpty()) {
-                    Spacer(Modifier.height(18.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        artists.forEach { artist ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color.White.copy(alpha = 0.10f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
-                                    .padding(horizontal = 13.dp, vertical = 7.dp),
-                            ) {
-                                Text(
-                                    text = artist.title,
-                                    fontFamily = SFProDisplay,
-                                    fontWeight = FontWeight.W600,
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .displayCutoutPadding()
+                .padding(start = 24.dp, end = 24.dp, top = 60.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    AppleSentence(mutedPrefix = "Your\n", boldMain = "top 5 songs.")
+                    Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(bottom = 3.dp)) {
+                        Text(
+                            text = grouped(summary.distinctSongs.toLong()),
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W800,
+                            fontSize = 16.sp,
+                            letterSpacing = (-0.4).sp,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "SONGS PLAYED",
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W600,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.7.sp,
+                            color = Color.White.copy(alpha = 0.50f),
+                        )
                     }
                 }
-            }
-        } else {
-            HorizontalDivider(color = Color.White.copy(alpha = 0.16f))
-            genres.forEachIndexed { idx, genre ->
-                val playing = idx == activeGenreIndex
-                val pct = ((genre.ms.toDouble() / totalMs) * 100.0).roundToInt().coerceIn(1, 100)
+
+                Spacer(Modifier.height(14.dp))
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = !forShare) { onSelectGenre(idx) }
-                        .padding(horizontal = 4.dp, vertical = 14.dp),
+                        .shadow(18.dp, RoundedCornerShape(18.dp), clip = false)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF17111C))
+                        .clickable { summary.songs.getOrNull(safeSpot)?.song?.let(onTapSong) }
+                        .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
+                    Cover(
+                        url = spot.artworkUrl,
+                        fallbackText = spot.title,
+                        size = 72.dp,
+                        shape = RoundedCornerShape(14.dp),
+                        px = CARD_ART_PX,
+                        elevated = true,
+                    )
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            text = "${idx + 1}",
+                            text = if (safeSpot == 0) "#1 MOST PLAYED" else "#${safeSpot + 1} TOP SONG",
                             fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W700,
-                            fontSize = 16.5.sp,
-                            color = if (playing || forShare) Color.White else Color.White.copy(alpha = 0.55f),
-                            modifier = Modifier.width(20.dp).padding(top = 4.dp),
+                            fontWeight = FontWeight.W800,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.2.sp,
+                            color = Color(0xFFF8D48C),
                         )
-                        Column(Modifier.weight(1f)) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = spot.title,
+                            fontFamily = ReplayHeavyFont,
+                            fontWeight = FontWeight.W900,
+                            fontSize = 20.sp,
+                            letterSpacing = (-0.6).sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!spot.subtitle.isNullOrBlank()) {
                             Text(
-                                text = genre.title.replaceFirstChar { it.titlecase(Locale.getDefault()) },
-                                fontFamily = ReplayHeavyFont,
-                                fontWeight = FontWeight.W900,
-                                fontSize = 25.sp,
-                                letterSpacing = (-0.8).sp,
-                                color = if (playing || (forShare && idx == 0)) Color.White else Color.White.copy(alpha = 0.78f),
+                                text = spot.subtitle,
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W500,
+                                fontSize = 13.sp,
+                                color = Color.White.copy(alpha = 0.70f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (playing && !forShare) {
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    text = "Tap to change tracks · ${formatMinsOnly(genre.ms)}",
-                                    fontFamily = SFProDisplay,
-                                    fontWeight = FontWeight.W400,
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.65f),
-                                )
-                            } else if (forShare) {
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = formatMinsOnly(genre.ms),
-                                    fontFamily = SFProDisplay,
-                                    fontWeight = FontWeight.W400,
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.62f),
-                                )
-                            }
                         }
                     }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = grouped(spot.plays.toLong()),
+                            fontFamily = ReplayHeavyFont,
+                            fontWeight = FontWeight.W900,
+                            fontSize = 23.sp,
+                            letterSpacing = (-0.8).sp,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = formatMinsOnly(spot.ms).uppercase(Locale.ROOT),
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W700,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.4.sp,
+                            color = Color.White.copy(alpha = 0.56f),
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                rows.forEachIndexed { idx, row ->
+                    val isSpot = idx == safeSpot
+                    val frac = ((row.ms.toFloat() / maxMs.toFloat()).coerceIn(0.08f, 1f)) * barProgress.value
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (isSpot) Color(0xFF1A1320) else Color.Transparent)
+                            .clickable {
+                                spotlightIdx = idx
+                                summary.songs.getOrNull(idx)?.song?.let(onTapSong)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "$pct%",
+                            text = "${idx + 1}",
                             fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W700,
-                            fontSize = 13.5.sp,
-                            color = if (playing || forShare) Color.White else Color.White.copy(alpha = 0.55f),
+                            fontWeight = FontWeight.W800,
+                            fontSize = 14.sp,
+                            color = when {
+                                isSpot -> Color.White
+                                idx == 0 -> Color(0xFFF8D48C)
+                                else -> Color.White.copy(alpha = 0.40f)
+                            },
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.width(18.dp),
                         )
-                        if (!forShare) {
-                            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                                if (playing) {
-                                    EqualizerBars(playing = !muted)
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = Color.White.copy(alpha = 0.65f),
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                        Cover(
+                            url = row.artworkUrl,
+                            fallbackText = row.title,
+                            size = 44.dp,
+                            shape = RoundedCornerShape(9.dp),
+                            px = ROW_ART_PX,
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = row.title,
+                                fontFamily = SFProDisplay,
+                                fontWeight = if (isSpot) FontWeight.W800 else FontWeight.W700,
+                                fontSize = 15.sp,
+                                letterSpacing = (-0.25).sp,
+                                color = if (isSpot) Color.White else Color.White.copy(alpha = 0.84f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!row.subtitle.isNullOrBlank()) {
+                                Text(
+                                    text = row.subtitle,
+                                    fontFamily = SFProDisplay,
+                                    fontSize = 12.sp,
+                                    color = Color.White.copy(alpha = 0.56f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.height(5.dp))
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.10f)),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(frac)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isSpot) Brush.horizontalGradient(listOf(Color(0xFFFDA4AF), Color.White))
+                                            else Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.38f))),
+                                        ),
+                                )
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (isSpot) {
+                                EqualizerBars(playing = !muted)
+                            } else {
+                                Text(
+                                    text = grouped(row.plays.toLong()),
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W700,
+                                    fontSize = 12.5.sp,
+                                    color = Color.White.copy(alpha = 0.92f),
+                                )
+                            }
+                            Text(
+                                text = formatMinsOnly(row.ms),
+                                fontFamily = SFProDisplay,
+                                fontSize = 10.5.sp,
+                                color = Color.White.copy(alpha = 0.48f),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+        }
+    }
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 5: #1 / #2 / #3 ALBUM REVEAL — PURE 3D FLIPPABLE ALBUM CAROUSEL
+// ═══════════════════════════════════════════════════════════════════════════
+
+private data class AlbumTheme(
+    val topBg: Color,
+    val midBg: Color,
+    val botBg: Color,
+    val bloomA: Color,
+    val bloomB: Color,
+    val dot: Color,
+    val backTint: Color,
+)
+
+private val ALBUM_THEMES = listOf(
+    AlbumTheme(Color(0xFF24140D), Color(0xFF121222), Color(0xFF0A0A14), Color(0xFFC26028).copy(alpha = 0.50f), Color(0xFF3856B2).copy(alpha = 0.44f), Color(0xFFF6C69C), Color(0xFF2D170E)),
+    AlbumTheme(Color(0xFF1B0F30), Color(0xFF150C24), Color(0xFF0B0714), Color(0xFF7C3AED).copy(alpha = 0.52f), Color(0xFFC43680).copy(alpha = 0.44f), Color(0xFFD8B4FE), Color(0xFF21123A)),
+    AlbumTheme(Color(0xFF2D0912), Color(0xFF180710), Color(0xFF0E0408), Color(0xFFA81830).copy(alpha = 0.56f), Color(0xFF5C2260).copy(alpha = 0.44f), Color(0xFFFDA4AF), Color(0xFF350B16)),
+)
+
+@Composable
+internal fun AlbumFlipCarouselSlide(
+    summary: ReplaySummary,
+    labels: PeriodLabels,
+    activeIndex: Int,
+    isCurrent: Boolean,
+    replaySeed: Int,
+    onActiveIndexChange: (Int) -> Unit,
+    onPreviewTrack: (Song, String?) -> Unit,
+    staticSettled: Boolean = false,
+) {
+    val top3 = remember(summary) { summary.albumRows(3) }
+    if (top3.isEmpty()) return
+    val pagerState = rememberPagerState(
+        initialPage = activeIndex.coerceIn(0, top3.lastIndex),
+        pageCount = { top3.size },
+    )
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(pagerState.currentPage) {
+        if (!staticSettled && pagerState.currentPage != activeIndex) {
+            onActiveIndexChange(pagerState.currentPage)
+        }
+    }
+
+    val safeIdx = (if (staticSettled) activeIndex else pagerState.currentPage).coerceIn(0, top3.lastIndex)
+    val theme = ALBUM_THEMES[safeIdx % ALBUM_THEMES.size]
+    val animTop by animateColorAsState(theme.topBg, tween(420), label = "albTop")
+    val animMid by animateColorAsState(theme.midBg, tween(420), label = "albMid")
+    val animBot by animateColorAsState(theme.botBg, tween(420), label = "albBot")
+    val animBA by animateColorAsState(theme.bloomA, tween(420), label = "albBA")
+    val animBB by animateColorAsState(theme.bloomB, tween(420), label = "albBB")
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .twilightBackdrop(
+                topColor = animTop,
+                midColor = animMid,
+                bottomColor = animBot,
+                bloomA = Triple(Offset(0.22f, 0.16f), 0.72f, animBA),
+                bloomB = Triple(Offset(0.84f, 0.78f), 0.68f, animBB),
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (staticSettled) Modifier else Modifier.displayCutoutPadding())
+                .padding(
+                    top = if (staticSettled) 76.dp else 64.dp,
+                    bottom = if (staticSettled) 36.dp else 82.dp,
+                ),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(theme.dot))
+                    Text(
+                        text = "#${safeIdx + 1} ALBUM · ${labels.eyebrowLabel}",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 11.5.sp,
+                        letterSpacing = 1.4.sp,
+                        color = Color.White.copy(alpha = 0.82f),
+                    )
+                }
+                if (!staticSettled && top3.size > 1) {
+                    RankSwitcherRow(
+                        count = top3.size,
+                        activeIndex = safeIdx,
+                        onSelect = { target -> scope.launch { pagerState.animateScrollToPage(target) } },
+                    )
+                }
+            }
+
+            if (staticSettled) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AlbumFlipPane(
+                        summary = summary,
+                        album = top3[safeIdx],
+                        rank = safeIdx + 1,
+                        theme = theme,
+                        labels = labels,
+                        replaySeed = 0,
+                        forShare = true,
+                        onPreviewTrack = { _, _ -> },
+                    )
+                }
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) { idx ->
+                    AlbumFlipPane(
+                        summary = summary,
+                        album = top3[idx],
+                        rank = idx + 1,
+                        theme = ALBUM_THEMES[idx % ALBUM_THEMES.size],
+                        labels = labels,
+                        replaySeed = if (idx == safeIdx) replaySeed else 0,
+                        forShare = false,
+                        onPreviewTrack = onPreviewTrack,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(2.dp))
+        }
+    }
+}
+
+@Composable
+private fun AlbumFlipPane(
+    summary: ReplaySummary,
+    album: ReplayRow,
+    rank: Int,
+    theme: AlbumTheme,
+    labels: PeriodLabels,
+    replaySeed: Int,
+    forShare: Boolean,
+    onPreviewTrack: (Song, String?) -> Unit,
+) {
+    var flipped by remember(album.key, replaySeed) { mutableStateOf(false) }
+    var activeTrackIdx by remember(album.key) { mutableIntStateOf(0) }
+    val density = LocalDensity.current.density
+
+    val entrance = remember(album.key, replaySeed) { Animatable(if (forShare) 1f else 0.86f) }
+    LaunchedEffect(replaySeed, forShare) {
+        if (!forShare) {
+            entrance.snapTo(0.86f)
+            entrance.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f))
+        }
+    }
+
+    val flipDeg by animateFloatAsState(
+        targetValue = if (flipped) 180f else 0f,
+        animationSpec = tween(620, easing = FastOutSlowInEasing),
+        label = "albumFlipDeg",
+    )
+
+    val albumSongs = remember(summary, album) {
+        val exact = summary.songs.filter { it.song.albumName.equals(album.title, ignoreCase = true) }
+        val fallback = if (exact.isNotEmpty()) exact else {
+            album.subtitle?.let { artist ->
+                summary.songs.filter { it.song.artist.contains(artist, ignoreCase = true) }
+            }.orEmpty()
+        }
+        fallback.take(3)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(286.dp)
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to theme.dot.copy(alpha = 0.34f),
+                            0.60f to theme.dot.copy(alpha = 0.10f),
+                            1.0f to Color.Transparent,
+                            center = center,
+                            radius = size.minDimension * 0.62f,
+                        ),
+                        radius = size.minDimension * 0.62f,
+                        center = center,
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            val shape = RoundedCornerShape(22.dp)
+            Box(
+                modifier = Modifier
+                    .size(246.dp)
+                    .graphicsLayer {
+                        scaleX = entrance.value
+                        scaleY = entrance.value
+                        rotationY = flipDeg
+                        cameraDistance = 14f * density
+                    }
+                    .shadow(26.dp, shape, clip = false)
+                    .clip(shape)
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), shape)
+                    .clickable(enabled = !forShare) { flipped = !flipped },
+            ) {
+                if (flipDeg <= 90f) {
+                    Cover(
+                        url = album.artworkUrl,
+                        fallbackText = album.title,
+                        size = 246.dp,
+                        shape = shape,
+                        px = HEADER_ART_PX,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { rotationY = 180f }
+                            .background(
+                                Brush.linearGradient(
+                                    0.0f to theme.backTint,
+                                    0.72f to Color(0xFF101018),
+                                    1.0f to Color(0xFF0A0A10),
+                                ),
+                            )
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = album.title,
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W800,
+                                    fontSize = 14.sp,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "#$rank ALBUM",
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W700,
+                                    fontSize = 9.5.sp,
+                                    letterSpacing = 1.1.sp,
+                                    color = Color.White.copy(alpha = 0.56f),
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.16f))
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            if (albumSongs.isEmpty()) {
+                                Text(
+                                    text = "${formatMinsOnly(album.ms)} listened across this release",
+                                    fontFamily = SFProDisplay,
+                                    fontSize = 12.5.sp,
+                                    color = Color.White.copy(alpha = 0.68f),
+                                )
+                            } else {
+                                albumSongs.forEachIndexed { ti, tr ->
+                                    val isSel = ti == activeTrackIdx
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color.White.copy(alpha = if (isSel) 0.16f else 0.06f))
+                                            .clickable {
+                                                activeTrackIdx = ti
+                                                onPreviewTrack(tr.song, album.artworkUrl ?: tr.song.thumbnailUrl)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "0${ti + 1}",
+                                                fontFamily = SFProDisplay,
+                                                fontWeight = FontWeight.W800,
+                                                fontSize = 10.5.sp,
+                                                color = theme.dot,
+                                            )
+                                            Text(
+                                                text = tr.song.title,
+                                                fontFamily = SFProDisplay,
+                                                fontWeight = FontWeight.W700,
+                                                fontSize = 12.5.sp,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "${tr.plays} plays",
+                                            fontFamily = SFProDisplay,
+                                            fontWeight = FontWeight.W600,
+                                            fontSize = 10.sp,
+                                            color = Color.White.copy(alpha = 0.60f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Column {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Bottom,
+                            ) {
+                                Text(
+                                    text = "ZEN EDITION · ${labels.stripYearTag}\n${minsNumberOnly(album.ms)} MINS · ${album.plays} PLAYS",
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W700,
+                                    fontSize = 8.5.sp,
+                                    lineHeight = 12.sp,
+                                    letterSpacing = 1.0.sp,
+                                    color = Color.White.copy(alpha = 0.46f),
+                                )
+                                Canvas(Modifier.size(width = 48.dp, height = 18.dp)) {
+                                    val pattern = listOf(2f, 1f, 3f, 1f, 1.5f, 2.5f, 1f, 2f, 1f, 3f, 1.5f, 2f)
+                                    var x = 0f
+                                    pattern.forEachIndexed { idx, w ->
+                                        val px = w.dp.toPx() * 0.65f
+                                        if (idx % 2 == 0 && x < size.width) {
+                                            drawRect(
+                                                color = Color.White.copy(alpha = 0.62f),
+                                                topLeft = Offset(x, 0f),
+                                                size = Size(px.coerceAtMost(size.width - x), size.height),
+                                            )
+                                        }
+                                        x += px + 1.2.dp.toPx()
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                HorizontalDivider(color = Color.White.copy(alpha = 0.16f))
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        Text(
+            text = album.title,
+            fontFamily = SFProDisplay,
+            fontWeight = FontWeight.W800,
+            fontSize = 30.sp,
+            lineHeight = 32.sp,
+            letterSpacing = (-1.1).sp,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!album.subtitle.isNullOrBlank()) {
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = album.subtitle,
+                fontFamily = SFProDisplay,
+                fontWeight = FontWeight.W500,
+                fontSize = 16.sp,
+                color = Color.White.copy(alpha = 0.66f),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = buildAnnotatedString {
+                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
+                    append("${grouped(album.plays.toLong())} plays")
+                }
+                append("  ·  ")
+                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
+                    append("${minsNumberOnly(album.ms)} minutes")
+                }
+            },
+            fontFamily = SFProDisplay,
+            fontSize = 13.5.sp,
+            color = Color.White.copy(alpha = 0.56f),
+        )
+
+        if (!forShare) {
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xFF1C1B26))
+                    .clickable { flipped = !flipped }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = if (flipped) "Flip to cover" else "Flip for tracklist",
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W700,
+                    fontSize = 12.sp,
+                    color = Color.White,
+                )
             }
         }
     }
 }
 
-// ── Slide 12: Listening Rhythm ──────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 6: TOP 5 ALBUMS — VELVET AMETHYST 3D DECK-SHUFFLE SLEEVE CASCADE
+// ═══════════════════════════════════════════════════════════════════════════
+
+@Composable
+internal fun TopAlbumsCascadeSlide(
+    summary: ReplaySummary,
+    labels: PeriodLabels,
+    isCurrent: Boolean,
+    onPreviewAlbumTrack: (Song, String?) -> Unit,
+) {
+    val albums = remember(summary) { summary.albumRows(5) }
+    if (albums.isEmpty()) return
+    var activeIdx by remember(summary) { mutableIntStateOf(0) }
+    var shufflingPeelIdx by remember { mutableIntStateOf(-1) }
+    var shufflingDir by remember { mutableIntStateOf(-1) }
+    var fanning by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun triggerShuffle(target: Int, dir: Int) {
+        val n = albums.size
+        val nextTarget = if (target == activeIdx && n > 1) (activeIdx + 1) % n else target.coerceIn(0, n - 1)
+        scope.launch {
+            shufflingPeelIdx = activeIdx
+            shufflingDir = dir
+            fanning = true
+            delay(130L)
+            activeIdx = nextTarget
+            shufflingPeelIdx = -1
+            delay(140L)
+            fanning = false
+            val al = albums[nextTarget]
+            val track = summary.songs.firstOrNull { it.song.albumName.equals(al.title, ignoreCase = true) }?.song
+                ?: summary.songs.firstOrNull()?.song
+            if (track != null) onPreviewAlbumTrack(track, al.artworkUrl ?: track.thumbnailUrl)
+        }
+    }
+
+    LaunchedEffect(isCurrent) {
+        if (isCurrent && albums.size > 1) {
+            fanning = true
+            delay(180L)
+            fanning = false
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .twilightBackdrop(
+                topColor = Color(0xFF1C102D),
+                midColor = Color(0xFF130B20),
+                bottomColor = Color(0xFF0C0814),
+                bloomA = Triple(Offset(0.80f, 0.14f), 0.72f, Color(0xFF7C3EB2).copy(alpha = 0.50f)),
+                bloomB = Triple(Offset(0.16f, 0.78f), 0.68f, Color(0xFF9A3066).copy(alpha = 0.42f)),
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .displayCutoutPadding()
+                .padding(start = 24.dp, end = 24.dp, top = 60.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            AppleSentence(mutedPrefix = "Front to back,\n", boldMain = "your top albums.")
+
+            var dragAccum by remember { mutableFloatStateOf(0f) }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(206.dp)
+                    .pointerInput(albums.size) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (abs(dragAccum) > 54f && albums.size > 1) {
+                                    val dir = if (dragAccum < 0f) -1 else 1
+                                    val next = (activeIdx + if (dragAccum < 0f) 1 else -1 + albums.size) % albums.size
+                                    triggerShuffle(next, dir)
+                                }
+                                dragAccum = 0f
+                            },
+                            onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                val n = albums.size
+                val orderIndices = (0 until n).sortedBy { i ->
+                    val rel = (i - activeIdx + n) % n
+                    when (rel) {
+                        0 -> 5
+                        1 -> 4
+                        2 -> 3
+                        3 -> 2
+                        else -> 1
+                    }
+                }
+                orderIndices.forEach { i ->
+                    val rel = (i - activeIdx + n) % n
+                    val isPeeling = i == shufflingPeelIdx
+                    val fanBoost = if (fanning) 22f else 0f
+                    val tx = when {
+                        isPeeling -> shufflingDir * 124f
+                        rel == 0 -> 0f
+                        rel == 1 -> 68f + fanBoost
+                        rel == 2 -> -(68f + fanBoost)
+                        rel == 3 -> 118f + fanBoost
+                        else -> -(118f + fanBoost)
+                    }
+                    val ty = when {
+                        isPeeling -> -16f
+                        rel == 0 -> 0f
+                        rel == 1 || rel == 2 -> 8f
+                        else -> 16f
+                    }
+                    val sc = when {
+                        isPeeling -> 1.04f
+                        rel == 0 -> 1.15f
+                        rel == 1 || rel == 2 -> 0.92f
+                        else -> 0.76f
+                    }
+                    val rot = when {
+                        isPeeling -> shufflingDir * 15f
+                        rel == 0 -> -1.5f
+                        rel == 1 -> 5f + if (fanning) 4f else 0f
+                        rel == 2 -> -5f - if (fanning) 4f else 0f
+                        rel == 3 -> 10f
+                        else -> -10f
+                    }
+                    val alphaTarget = when {
+                        isPeeling -> 0.94f
+                        rel == 0 -> 1f
+                        rel == 1 || rel == 2 -> 0.88f
+                        else -> 0.54f
+                    }
+
+                    val ax by animateFloatAsState(tx, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f), label = "cx$i")
+                    val ay by animateFloatAsState(ty, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f), label = "cy$i")
+                    val asc by animateFloatAsState(sc, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f), label = "csc$i")
+                    val arot by animateFloatAsState(rot, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f), label = "cr$i")
+                    val aalpha by animateFloatAsState(alphaTarget, tween(240), label = "ca$i")
+
+                    val shape = RoundedCornerShape(16.dp)
+                    Box(
+                        modifier = Modifier
+                            .zIndex(if (isPeeling) 8f else (6 - rel).toFloat())
+                            .offset(x = ax.dp, y = ay.dp)
+                            .graphicsLayer {
+                                scaleX = asc
+                                scaleY = asc
+                                rotationZ = arot
+                                alpha = aalpha
+                            }
+                            .size(144.dp)
+                            .shadow(22.dp, shape, clip = false)
+                            .clip(shape)
+                            .border(1.dp, Color.White.copy(alpha = 0.20f), shape)
+                            .clickable {
+                                val dir = if (rel == 2 || rel == 4) 1 else -1
+                                triggerShuffle(i, dir)
+                            },
+                    ) {
+                        Cover(
+                            url = albums[i].artworkUrl,
+                            fallbackText = albums[i].title,
+                            size = 144.dp,
+                            shape = shape,
+                            px = CARD_ART_PX,
+                        )
+                    }
+                }
+            }
+
+            Column(Modifier.fillMaxWidth()) {
+                albums.forEachIndexed { idx, al ->
+                    if (idx > 0) HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+                    val active = idx == activeIdx
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val dir = if (idx > activeIdx) -1 else 1
+                                triggerShuffle(idx, dir)
+                            }
+                            .padding(vertical = 9.dp)
+                            .offset(x = if (active) 4.dp else 0.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = "${idx + 1}",
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W700,
+                                fontSize = 13.5.sp,
+                                color = if (active) Color(0xFFF8D48C) else Color.White.copy(alpha = 0.44f),
+                                modifier = Modifier.width(14.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = al.title,
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = if (active) FontWeight.W800 else FontWeight.W600,
+                                    fontSize = 16.sp,
+                                    letterSpacing = (-0.3).sp,
+                                    color = if (active) Color.White else Color.White.copy(alpha = 0.66f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!al.subtitle.isNullOrBlank()) {
+                                    Text(
+                                        text = al.subtitle,
+                                        fontFamily = SFProDisplay,
+                                        fontSize = 12.sp,
+                                        color = Color.White.copy(alpha = 0.52f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = formatMinsOnly(al.ms),
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W600,
+                            fontSize = 12.5.sp,
+                            color = if (active) Color.White else Color.White.copy(alpha = 0.50f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 7: TOP GENRES — EDITORIAL SOUNDSTAGE & 34-BAR STUDIO SPECTRUM (V23-V26)
+// ═══════════════════════════════════════════════════════════════════════════
+
+private data class GenreStyle(
+    val accent: Color,
+    val cardBg: Color,
+    val topBg: Color,
+    val midBg: Color,
+    val botBg: Color,
+    val bloomA: Color,
+    val bloomB: Color,
+    val eqSpeed: Float,
+    val eqSpread: Float,
+)
+
+private val GENRE_STYLES = listOf(
+    GenreStyle(Color(0xFF93C5FD), Color(0xFF121722), Color(0xFF0D1926), Color(0xFF0A101B), Color(0xFF070A12), Color(0xFF2C769C).copy(alpha = 0.44f), Color(0xFF2E448A).copy(alpha = 0.40f), 1.0f, 0.34f),
+    GenreStyle(Color(0xFFF6C69C), Color(0xFF1A1414), Color(0xFF21120D), Color(0xFF130B10), Color(0xFF0B070A), Color(0xFFA8562C).copy(alpha = 0.46f), Color(0xFF5C2A4A).copy(alpha = 0.38f), 1.55f, 0.52f),
+    GenreStyle(Color(0xFFF4A8B8), Color(0xFF1C1118), Color(0xFF230C16), Color(0xFF130916), Color(0xFF0B060E), Color(0xFF9A2244).copy(alpha = 0.48f), Color(0xFF4E2476).copy(alpha = 0.40f), 1.25f, 0.44f),
+    GenreStyle(Color(0xFF99F6E4), Color(0xFF101A1C), Color(0xFF0C1F1F), Color(0xFF091318), Color(0xFF070B10), Color(0xFF1C7874).copy(alpha = 0.42f), Color(0xFF244A72).copy(alpha = 0.38f), 0.90f, 0.28f),
+    GenreStyle(Color(0xFFC4B5FD), Color(0xFF151222), Color(0xFF171029), Color(0xFF0F0B1C), Color(0xFF080712), Color(0xFF663AB2).copy(alpha = 0.46f), Color(0xFF384898).copy(alpha = 0.38f), 1.70f, 0.58f),
+)
+
+@Composable
+internal fun TopGenresSoundstageSlide(
+    summary: ReplaySummary,
+    labels: PeriodLabels,
+    activeGenreIndex: Int,
+    muted: Boolean,
+    isCurrent: Boolean,
+    onSelectGenre: (Int) -> Unit,
+    forShare: Boolean = false,
+) {
+    val genres = remember(summary) {
+        val g = resolvedGenresFor(summary)
+        if (g.isNotEmpty()) g else listOf(
+            ReplayRow("alt", 1, "Alternative", null, null, summary.totalMs, summary.totalPlays),
+        )
+    }
+    val safeIdx = activeGenreIndex.coerceIn(0, genres.lastIndex)
+    val activeGenre = genres[safeIdx]
+    val totalGenreMs = genres.sumOf { it.ms }.coerceAtLeast(1L)
+    val maxGenreMs = genres.first().ms.coerceAtLeast(1L)
+    val activePct = ((activeGenre.ms * 100.0) / totalGenreMs).roundToInt().coerceIn(1, 100)
+
+    val genreDetails = remember(summary, activeGenre.title, safeIdx) {
+        val matchingArtists = summary.artists.filter { a ->
+            ArtistFacts.genresFor(a.title).any { it.equals(activeGenre.title, ignoreCase = true) }
+        }
+        val artistNames = matchingArtists.take(2).map { it.title }
+            .ifEmpty { summary.artists.drop(safeIdx % summary.artists.size.coerceAtLeast(1)).take(2).map { it.title } }
+        val sigSong = matchingArtists.firstOrNull()?.let { ReplayYear.topSongBy(summary.songs, it.title, emptySet()) }
+            ?: summary.songs.getOrNull(safeIdx)?.song
+            ?: summary.songs.firstOrNull()?.song
+        val songArts = matchingArtists.mapNotNull { a ->
+            ReplayYear.topSongBy(summary.songs, a.title, emptySet())?.thumbnailUrl ?: a.artworkUrl
+        }.distinct()
+        val fallbackArts = summary.songs.mapNotNull { it.song.thumbnailUrl }.distinct()
+        val frontArt = songArts.getOrNull(0) ?: fallbackArts.getOrNull(safeIdx % fallbackArts.size.coerceAtLeast(1))
+        val backArt = songArts.getOrNull(1) ?: fallbackArts.getOrNull((safeIdx + 1) % fallbackArts.size.coerceAtLeast(1))
+        val countLabel = if (matchingArtists.isNotEmpty()) "${matchingArtists.size} artists" else "Top rotation"
+        Triple(artistNames.joinToString(", "), frontArt to backArt, (sigSong?.title ?: activeGenre.title) to countLabel)
+    }
+
+    val style = GENRE_STYLES[safeIdx % GENRE_STYLES.size]
+    val animTop by animateColorAsState(style.topBg, tween(420), label = "gTop")
+    val animMid by animateColorAsState(style.midBg, tween(420), label = "gMid")
+    val animBot by animateColorAsState(style.botBg, tween(420), label = "gBot")
+    val animBA by animateColorAsState(style.bloomA, tween(420), label = "gBA")
+    val animBB by animateColorAsState(style.bloomB, tween(420), label = "gBB")
+    val animCardBg by animateColorAsState(style.cardBg, tween(340), label = "gCard")
+
+    val barProgress = remember(summary) { Animatable(if (forShare) 1f else 0f) }
+    LaunchedEffect(isCurrent, summary, forShare) {
+        if (forShare) barProgress.snapTo(1f)
+        else if (isCurrent) {
+            barProgress.snapTo(0f)
+            barProgress.animateTo(1f, tween(740, easing = FastOutSlowInEasing))
+        }
+    }
+
+    val inf = rememberInfiniteTransition(label = "genreEq")
+    val eqPhase by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(2_800, easing = LinearEasing)),
+        label = "eqPhase",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .twilightBackdrop(
+                topColor = animTop,
+                midColor = animMid,
+                bottomColor = animBot,
+                bloomA = Triple(Offset(0.18f, 0.16f), 0.72f, animBA),
+                bloomB = Triple(Offset(0.86f, 0.80f), 0.68f, animBB),
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
+                .padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    top = if (forShare) 74.dp else 60.dp,
+                    bottom = if (forShare) 36.dp else 82.dp,
+                ),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            AppleSentence(mutedPrefix = "Your signature sound,\n", boldMain = "your top genres.")
+
+            var gsDrag by remember { mutableFloatStateOf(0f) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(22.dp, RoundedCornerShape(22.dp), clip = false)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(animCardBg)
+                    .pointerInput(genres.size, safeIdx) {
+                        if (forShare || genres.size <= 1) return@pointerInput
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (abs(gsDrag) > 48f) {
+                                    val next = (safeIdx + if (gsDrag < 0f) 1 else -1 + genres.size) % genres.size
+                                    onSelectGenre(next)
+                                }
+                                gsDrag = 0f
+                            },
+                            onHorizontalDrag = { _, dragAmount -> gsDrag += dragAmount },
+                        )
+                    }
+                    .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(style.accent))
+                            Text(
+                                text = "#${safeIdx + 1} TOP GENRE · $activePct%",
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W800,
+                                fontSize = 10.5.sp,
+                                letterSpacing = 1.3.sp,
+                                color = Color.White.copy(alpha = 0.62f),
+                                maxLines = 1,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = activeGenre.title,
+                            fontFamily = ReplayHeavyFont,
+                            fontWeight = FontWeight.W900,
+                            fontSize = 32.sp,
+                            lineHeight = 32.sp,
+                            letterSpacing = (-1.3).sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
+                                    append(formatMinsOnly(activeGenre.ms))
+                                }
+                                if (genreDetails.first.isNotBlank()) {
+                                    append(" · ")
+                                    append(genreDetails.first)
+                                }
+                            },
+                            fontFamily = SFProDisplay,
+                            fontSize = 12.5.sp,
+                            color = Color.White.copy(alpha = 0.58f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Spacer(Modifier.width(12.dp))
+
+                    Box(modifier = Modifier.size(width = 94.dp, height = 80.dp)) {
+                        val backArt = genreDetails.second.second
+                        val frontArt = genreDetails.second.first
+                        if (backArt != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .offset(x = 2.dp, y = (-6).dp)
+                                    .graphicsLayer { rotationZ = -10f; alpha = 0.80f }
+                                    .size(58.dp)
+                                    .shadow(12.dp, RoundedCornerShape(12.dp), clip = false)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
+                            ) {
+                                Cover(backArt, activeGenre.title, 58.dp, RoundedCornerShape(12.dp), ROW_ART_PX)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(y = 4.dp)
+                                .graphicsLayer { rotationZ = 3f }
+                                .size(70.dp)
+                                .shadow(14.dp, RoundedCornerShape(13.dp), clip = false)
+                                .clip(RoundedCornerShape(13.dp))
+                                .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(13.dp)),
+                        ) {
+                            Cover(frontArt, activeGenre.title, 70.dp, RoundedCornerShape(13.dp), CARD_ART_PX)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                Spacer(Modifier.height(10.dp))
+
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp),
+                ) {
+                    val bars = 34
+                    val gap = size.width / bars
+                    val bw = maxOf(2.6.dp.toPx(), gap * 0.44f)
+                    val baseY = size.height * 0.72f
+                    val maxUp = size.height * 0.64f
+                    val ampScale = if (muted && !forShare) 0.24f else 1.0f
+                    val t = if (forShare) 1.4f else eqPhase * style.eqSpeed
+
+                    for (i in 0 until bars) {
+                        val u = i.toFloat() / (bars - 1)
+                        val env = sin(u * PI).toFloat().coerceAtLeast(0f).pow(0.72f)
+                        val w1 = sin(i * style.eqSpread + t)
+                        val w2 = cos(i * (style.eqSpread * 1.7f) - t * 1.35f)
+                        val w3 = sin(i * 0.9f + t * 0.65f + safeIdx * 1.4f)
+                        val norm = 0.24f + 0.76f * (0.5f + 0.28f * w1 + 0.14f * w2 + 0.08f * w3)
+                        val barH = maxOf(4.dp.toPx(), maxUp * env * norm * ampScale)
+                        val x = i * gap + (gap - bw) * 0.5f
+                        val r = CornerRadius(bw * 0.5f, bw * 0.5f)
+
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.White,
+                                0.55f to style.accent,
+                                1.0f to style.accent.copy(alpha = 0.28f),
+                                startY = baseY - barH,
+                                endY = baseY,
+                            ),
+                            topLeft = Offset(x, baseY - barH),
+                            size = Size(bw, barH),
+                            cornerRadius = r,
+                        )
+
+                        val refH = maxOf(2.dp.toPx(), barH * 0.28f)
+                        drawRoundRect(
+                            color = style.accent.copy(alpha = 0.18f),
+                            topLeft = Offset(x, baseY + 3.dp.toPx()),
+                            size = Size(bw, refH),
+                            cornerRadius = r,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = buildAnnotatedString {
+                            append("Signature · ")
+                            withStyle(SpanStyle(color = Color.White.copy(alpha = 0.86f), fontWeight = FontWeight.W700)) {
+                                append(genreDetails.third.first)
+                            }
+                        },
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W600,
+                        fontSize = 11.5.sp,
+                        color = Color.White.copy(alpha = 0.48f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = genreDetails.third.second,
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W600,
+                        fontSize = 11.5.sp,
+                        color = Color.White.copy(alpha = 0.48f),
+                    )
+                }
+            }
+
+            Column(Modifier.fillMaxWidth()) {
+                genres.forEachIndexed { idx, g ->
+                    if (idx > 0) HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+                    val active = idx == safeIdx
+                    val pct = ((g.ms * 100.0) / totalGenreMs).roundToInt().coerceIn(1, 100)
+                    val barFrac = ((g.ms.toFloat() / maxGenreMs.toFloat()).coerceIn(0.08f, 1f)) * barProgress.value
+                    val rowAccent = GENRE_STYLES[idx % GENRE_STYLES.size].accent
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !forShare) { onSelectGenre(idx) }
+                            .padding(vertical = 10.dp)
+                            .offset(x = if (active) 4.dp else 0.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "0${idx + 1}",
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W700,
+                                    fontSize = 12.sp,
+                                    color = if (active) rowAccent else Color.White.copy(alpha = 0.36f),
+                                    modifier = Modifier.width(18.dp),
+                                )
+                                Text(
+                                    text = g.title,
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = if (active) FontWeight.W800 else FontWeight.W600,
+                                    fontSize = 16.5.sp,
+                                    letterSpacing = (-0.3).sp,
+                                    color = if (active) Color.White else Color.White.copy(alpha = 0.56f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (active && !forShare) EqualizerBars(playing = !muted)
+                                Text(
+                                    text = formatMinsOnly(g.ms),
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W500,
+                                    fontSize = 12.sp,
+                                    color = if (active) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.40f),
+                                )
+                                Text(
+                                    text = "$pct%",
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = if (active) FontWeight.W800 else FontWeight.W700,
+                                    fontSize = 14.sp,
+                                    color = if (active) Color.White else Color.White.copy(alpha = 0.46f),
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(34.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 30.dp)
+                                .height(2.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f)),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(barFrac)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (active) Brush.horizontalGradient(listOf(rowAccent, Color.White))
+                                        else Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.22f))),
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 8: LISTENING RHYTHM — 24-HOUR SOUND HORIZON + SCRUBBABLE CELESTIAL ORB
+// ═══════════════════════════════════════════════════════════════════════════
+
+private data class RhythmPhase(
+    val name: String,
+    val peakHour: Int,
+    val color: Color,
+    val topBg: Color,
+    val midBg: Color,
+    val botBg: Color,
+    val bloomA: Color,
+    val bloomB: Color,
+    val descSuffix: String,
+)
+
+private val RHYTHM_PHASES = listOf(
+    RhythmPhase("Late Night", 22, Color(0xFFA78BFA), Color(0xFF141334), Color(0xFF191029), Color(0xFF0D0817), Color(0xFF5648BA).copy(alpha = 0.58f), Color(0xFFA43A6C).copy(alpha = 0.44f), "happens after dark."),
+    RhythmPhase("Evening", 19, Color(0xFFF472B6), Color(0xFF281226), Color(0xFF1A0D22), Color(0xFF0E0814), Color(0xFFD44A72).copy(alpha = 0.52f), Color(0xFF7C3AA8).copy(alpha = 0.46f), "unwinds through golden hour."),
+    RhythmPhase("Afternoon", 14, Color(0xFF38BDF8), Color(0xFF10243D), Color(0xFF0F172C), Color(0xFF090D1A), Color(0xFF2C7ECC).copy(alpha = 0.52f), Color(0xFF4456B2).copy(alpha = 0.44f), "carries your midday flow."),
+    RhythmPhase("Morning", 9, Color(0xFFFBBF24), Color(0xFF241918), Color(0xFF131624), Color(0xFF0B0D17), Color(0xFFCC7C3E).copy(alpha = 0.48f), Color(0xFF386698).copy(alpha = 0.44f), "eases into the morning."),
+)
+
+private fun phaseIndexForHour(hr: Int): Int = when {
+    hr >= 21 || hr <= 3 -> 0
+    hr >= 17 -> 1
+    hr >= 12 -> 2
+    else -> 3
+}
 
 @Composable
 internal fun ListeningRhythmSlide(
     summary: ReplaySummary,
     labels: PeriodLabels,
+    isCurrent: Boolean,
     forShare: Boolean = false,
 ) {
     val context = LocalContext.current
-    val personality = remember(summary) { ReplayYear.personalityOf(summary.hourOfDay) }
-    val personaTitle = when (personality) {
-        ListeningPersonality.NIGHT_OWL -> "Late-Night Listener"
-        ListeningPersonality.EARLY_BIRD -> "Early Bird"
-        ListeningPersonality.GOLDEN_HOUR -> "Evening Listener"
-        ListeningPersonality.DAYTIME -> "Daytime Listener"
-        ListeningPersonality.ALL_DAY, null -> "All-Day Listener"
+    val hours = remember(summary) {
+        List(24) { idx -> summary.hourOfDay.getOrElse(idx) { 0L } }
     }
-    val personaSub = when (personality) {
-        ListeningPersonality.NIGHT_OWL -> "Your listening peaks when the rest of the world slows down."
-        ListeningPersonality.EARLY_BIRD -> "Your day gets going with music from the start."
-        ListeningPersonality.GOLDEN_HOUR -> "Evenings are when your rotation comes alive."
-        ListeningPersonality.DAYTIME -> "Music keeps you moving through the middle of the day."
-        ListeningPersonality.ALL_DAY, null -> "A steady soundtrack from morning through night."
+    val maxHourMs = hours.maxOrNull()?.coerceAtLeast(1L) ?: 1L
+    val totalHourMs = hours.sum().coerceAtLeast(1L)
+    val peakHour = summary.peakHour ?: 22
+    var focusHour by remember(summary) { mutableIntStateOf(peakHour) }
+
+    val phaseShares = remember(hours) {
+        val night = (listOf(21, 22, 23, 0, 1, 2, 3).sumOf { hours[it] } * 100.0 / totalHourMs).roundToInt()
+        val eve = ((17..20).sumOf { hours[it] } * 100.0 / totalHourMs).roundToInt()
+        val aft = ((12..16).sumOf { hours[it] } * 100.0 / totalHourMs).roundToInt()
+        val morn = (100 - night - eve - aft).coerceAtLeast(0)
+        listOf(night.coerceAtLeast(1), eve.coerceAtLeast(1), aft.coerceAtLeast(1), morn.coerceAtLeast(1))
     }
 
-    val peakHour = summary.peakHour
-    val peakText = peakHour?.let { formatHour(context, it) } ?: "—"
-    val busiestText = summary.busiestDay?.let { formatDay(context, it) } ?: "—"
-    val dailyAvgMins = ((summary.totalMs / 60_000L) / labels.daysInPeriod.toLong()).coerceAtLeast(1L)
-    val dailyTracks = (summary.totalPlays / labels.daysInPeriod).coerceAtLeast(1)
+    val dominantPhaseIdx = remember(phaseShares) {
+        phaseShares.indices.maxByOrNull { phaseShares[it] } ?: 0
+    }
+    val personaTitle = when (dominantPhaseIdx) {
+        0 -> "Late-Night Listener."
+        1 -> "Golden-Hour Listener."
+        2 -> "Midday Listener."
+        else -> "Morning Listener."
+    }
 
-    Column(
+    val entryAnim = remember(summary) { Animatable(if (forShare) 1f else 0f) }
+    LaunchedEffect(isCurrent, summary, forShare) {
+        if (forShare) entryAnim.snapTo(1f)
+        else if (isCurrent) {
+            entryAnim.snapTo(0f)
+            entryAnim.animateTo(1f, tween(840, easing = FastOutSlowInEasing))
+        }
+    }
+
+    val activePhaseIdx = phaseIndexForHour(focusHour)
+    val ph = RHYTHM_PHASES[activePhaseIdx]
+    val animTop by animateColorAsState(ph.topBg, tween(420), label = "rTop")
+    val animMid by animateColorAsState(ph.midBg, tween(420), label = "rMid")
+    val animBot by animateColorAsState(ph.botBg, tween(420), label = "rBot")
+    val animBA by animateColorAsState(ph.bloomA, tween(420), label = "rBA")
+    val animBB by animateColorAsState(ph.bloomB, tween(420), label = "rBB")
+
+    val focusMins = (hours[focusHour] / 60_000L).coerceAtLeast(0L)
+    val dailyAvgMins = ((summary.totalMs / 60_000L) / labels.daysInPeriod.coerceAtLeast(1)).coerceAtLeast(1L)
+    val peakDayLabel = summary.busiestDay?.let { formatDay(context, it) } ?: labels.badgeLabel
+    val peakDayMins = (summary.busiestDayMs / 60_000L).coerceAtLeast(0L)
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
-            .padding(
-                top = if (forShare) 38.dp else 74.dp,
-                bottom = if (forShare) 54.dp else 94.dp,
-                start = 24.dp,
-                end = 24.dp,
+            .twilightBackdrop(
+                topColor = animTop,
+                midColor = animMid,
+                bottomColor = animBot,
+                bloomA = Triple(Offset(0.22f, 0.20f), 0.72f, animBA),
+                bloomB = Triple(Offset(0.86f, 0.64f), 0.68f, animBB),
             ),
-        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column {
-            Text(
-                text = "LISTENING RHYTHM · ${labels.eyebrowLabel}",
-                fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W700,
-                fontSize = 11.5.sp,
-                letterSpacing = 1.4.sp,
-                color = Color.White.copy(alpha = 0.58f),
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = personaTitle,
-                fontFamily = ReplayHeavyFont,
-                fontWeight = FontWeight.W900,
-                fontSize = 29.sp,
-                letterSpacing = (-0.8).sp,
-                color = Color.White,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = personaSub,
-                fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W400,
-                fontSize = 13.5.sp,
-                color = Color.White.copy(alpha = 0.66f),
-            )
-            Spacer(Modifier.height(14.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                GlassStatTile(peakText, "Peak hour", Modifier.weight(1f), valueSize = 19.dp)
-                GlassStatTile(busiestText, "Peak day", Modifier.weight(1f), valueSize = 19.dp)
-            }
-            Spacer(Modifier.height(11.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                GlassStatTile("${grouped(dailyAvgMins)} mins", "$dailyTracks tracks / day", Modifier.weight(1f), valueSize = 19.dp)
-                GlassStatTile(
-                    "${grouped(summary.distinctArtists.toLong())} artists",
-                    "${grouped(summary.distinctSongs.toLong())} unique songs",
-                    Modifier.weight(1f),
-                    valueSize = 19.dp,
-                )
-            }
-        }
-
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .liquidGlass(RoundedCornerShape(26.dp))
-                .padding(horizontal = 16.dp, vertical = 15.dp),
+                .fillMaxSize()
+                .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
+                .padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    top = if (forShare) 74.dp else 60.dp,
+                    bottom = if (forShare) 36.dp else 82.dp,
+                ),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "24-Hour Listening Curve",
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W700,
-                    fontSize = 13.5.sp,
-                    color = Color.White,
-                )
-                peakHour?.let {
-                    Text(
-                        text = "Peak ${formatHour(context, it)}",
-                        fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W500,
-                        fontSize = 11.5.sp,
-                        color = Color.White.copy(alpha = 0.65f),
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    AppleSentence(
+                        mutedPrefix = "You’re a\n",
+                        boldMain = personaTitle,
+                        modifier = Modifier.weight(1f),
                     )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = formatShortHour(focusHour),
+                            fontFamily = ReplayHeavyFont,
+                            fontWeight = FontWeight.W900,
+                            fontSize = 31.sp,
+                            lineHeight = 30.sp,
+                            letterSpacing = (-1.4).sp,
+                            color = Color.White,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (focusHour == peakHour) "PEAK HOUR" else ph.name.uppercase(Locale.ROOT),
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W700,
+                            fontSize = 10.5.sp,
+                            letterSpacing = 0.8.sp,
+                            color = Color(0xFFECE0FF).copy(alpha = 0.74f),
+                        )
+                    }
                 }
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
+                            append("${grouped(focusMins)} mins")
+                        }
+                        append(" at ${formatShortHour(focusHour)} · ${phaseShares[activePhaseIdx]}% of your listening ${ph.descSuffix}")
+                    },
+                    fontFamily = SFProDisplay,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    color = Color.White.copy(alpha = 0.64f),
+                )
             }
-            Spacer(Modifier.height(12.dp))
-            val hours = summary.hourOfDay
-            val maxMs = remember(hours) { hours.maxOrNull()?.coerceAtLeast(1L) ?: 1L }
-            Canvas(
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(74.dp),
+                    .weight(1f)
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                val gap = 4.dp.toPx()
-                val barW = ((size.width - gap * 23f) / 24f).coerceAtLeast(2f)
-                val peakHr = peakHour ?: -1
-                for (h in 0 until 24) {
-                    val v = hours.getOrElse(h) { 0L }
-                    val frac = (v.toFloat() / maxMs.toFloat()).coerceIn(0.08f, 1f)
-                    val barH = size.height * frac
-                    val x = h * (barW + gap)
-                    val isNearPeak = peakHr >= 0 && (kotlin.math.abs(h - peakHr) <= 1 || kotlin.math.abs(h - peakHr) == 23)
-                    drawRoundRect(
-                        color = if (isNearPeak && v > 0L) Color.White else Color.White.copy(alpha = 0.24f),
-                        topLeft = Offset(x, size.height - barH),
-                        size = Size(barW, barH),
-                        cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                    )
+                Column(Modifier.fillMaxWidth()) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(238.dp)
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .pointerInput(forShare) {
+                                if (forShare) return@pointerInput
+                                detectTapGestures { pos ->
+                                    val frac = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    focusHour = (frac * 23f).roundToInt().coerceIn(0, 23)
+                                }
+                            }
+                            .pointerInput(forShare) {
+                                if (forShare) return@pointerInput
+                                detectHorizontalDragGestures { change, _ ->
+                                    val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    focusHour = (frac * 23f).roundToInt().coerceIn(0, 23)
+                                }
+                            },
+                    ) {
+                        val padX = 8.dp.toPx()
+                        val usableW = size.width - padX * 2
+                        val topPad = 62.dp.toPx()
+                        val botPad = 14.dp.toPx()
+                        val plotH = size.height - topPad - botPad
+                        val baselineY = size.height - botPad
+                        val prog = entryAnim.value
+
+                        val isNight = focusHour >= 20 || focusHour <= 5
+                        val stars = listOf(
+                            Triple(0.08f, 0.14f, 1.3f), Triple(0.18f, 0.24f, 1.0f), Triple(0.28f, 0.10f, 1.2f),
+                            Triple(0.74f, 0.12f, 1.4f), Triple(0.84f, 0.22f, 1.1f), Triple(0.92f, 0.14f, 1.5f),
+                        )
+                        stars.forEach { (sx, sy, sr) ->
+                            drawCircle(
+                                color = Color.White.copy(alpha = if (isNight) 0.34f else 0.12f),
+                                radius = sr.dp.toPx(),
+                                center = Offset(sx * size.width, sy * size.height),
+                            )
+                        }
+
+                        listOf(topPad + plotH * 0.5f, baselineY).forEach { gy ->
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.06f),
+                                start = Offset(padX, gy),
+                                end = Offset(size.width - padX, gy),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        }
+
+                        val pts = List(24) { i ->
+                            val localP = ((prog * 1.35f) - (i / 23f) * 0.35f).coerceIn(0f, 1f)
+                            val eased = easeOutCubicLocal(localP)
+                            val norm = (hours[i].toFloat() / maxHourMs.toFloat()).coerceIn(0.06f, 1f)
+                            val x = padX + (i / 23f) * usableW
+                            val barH = norm * plotH * eased
+                            Triple(x, baselineY - barH, barH)
+                        }
+
+                        val veilPath = Path().apply {
+                            moveTo(pts.first().first, baselineY)
+                            lineTo(pts.first().first, pts.first().second)
+                            for (i in 0 until pts.lastIndex) {
+                                val cx = (pts[i].first + pts[i + 1].first) * 0.5f
+                                cubicTo(cx, pts[i].second, cx, pts[i + 1].second, pts[i + 1].first, pts[i + 1].second)
+                            }
+                            lineTo(pts.last().first, baselineY)
+                            close()
+                        }
+                        drawPath(
+                            path = veilPath,
+                            brush = Brush.verticalGradient(
+                                0.0f to ph.color.copy(alpha = 0.28f),
+                                0.72f to ph.color.copy(alpha = 0.08f),
+                                1.0f to Color.Transparent,
+                                startY = topPad,
+                                endY = baselineY,
+                            ),
+                        )
+
+                        val barW = maxOf(5.dp.toPx(), (usableW / 24f) * 0.50f)
+                        for (i in 0 until 24) {
+                            val (x, y, barH) = pts[i]
+                            val dist = abs(i - focusHour)
+                            val r = CornerRadius(barW * 0.5f, barW * 0.5f)
+                            if (dist == 0) {
+                                drawRoundRect(
+                                    brush = Brush.verticalGradient(
+                                        0.0f to Color.White,
+                                        0.45f to ph.color,
+                                        1.0f to ph.color.copy(alpha = 0.22f),
+                                        startY = y,
+                                        endY = baselineY,
+                                    ),
+                                    topLeft = Offset(x - barW * 0.5f, y),
+                                    size = Size(barW, barH),
+                                    cornerRadius = r,
+                                )
+                            } else {
+                                val col = when {
+                                    dist <= 2 -> ph.color.copy(alpha = 0.52f)
+                                    i == peakHour -> Color.White.copy(alpha = 0.34f)
+                                    else -> Color.White.copy(alpha = 0.16f)
+                                }
+                                drawRoundRect(
+                                    color = col,
+                                    topLeft = Offset(x - barW * 0.5f, y),
+                                    size = Size(barW, barH),
+                                    cornerRadius = r,
+                                )
+                            }
+                        }
+
+                        val crestPath = Path().apply {
+                            moveTo(pts.first().first, pts.first().second)
+                            for (i in 0 until pts.lastIndex) {
+                                val cx = (pts[i].first + pts[i + 1].first) * 0.5f
+                                cubicTo(cx, pts[i].second, cx, pts[i + 1].second, pts[i + 1].first, pts[i + 1].second)
+                            }
+                        }
+                        drawPath(
+                            path = crestPath,
+                            brush = Brush.horizontalGradient(
+                                0.0f to Color.White.copy(alpha = 0.36f),
+                                0.55f to ph.color,
+                                1.0f to Color.White,
+                                startX = padX,
+                                endX = size.width - padX,
+                            ),
+                            style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round),
+                        )
+
+                        if (prog > 0.72f) {
+                            val tx = pts[focusHour].first
+                            val ty = pts[focusHour].second
+                            val orbY = maxOf(22.dp.toPx(), ty - 30.dp.toPx())
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.32f),
+                                start = Offset(tx, orbY + 11.dp.toPx()),
+                                end = Offset(tx, ty - 5.dp.toPx()),
+                                strokeWidth = 1.1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 7f)),
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.0f to ph.color.copy(alpha = 0.48f),
+                                    1.0f to Color.Transparent,
+                                    center = Offset(tx, orbY),
+                                    radius = 24.dp.toPx(),
+                                ),
+                                radius = 24.dp.toPx(),
+                                center = Offset(tx, orbY),
+                            )
+                            val isDay = focusHour in 6..17
+                            if (isDay) {
+                                drawCircle(Color.White, 7.dp.toPx(), Offset(tx, orbY))
+                            } else {
+                                drawCircle(Color.White, 8.dp.toPx(), Offset(tx, orbY))
+                                drawCircle(
+                                    color = Color.Transparent,
+                                    radius = 6.6.dp.toPx(),
+                                    center = Offset(tx + 3.8.dp.toPx(), orbY - 2.6.dp.toPx()),
+                                    blendMode = BlendMode.Clear,
+                                )
+                            }
+                            drawCircle(Color.White, 4.dp.toPx(), Offset(tx, ty))
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        listOf("12 AM", "6 AM", "12 PM", "6 PM", "11 PM").forEach { tick ->
+                            Text(
+                                text = tick,
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W600,
+                                fontSize = 10.5.sp,
+                                color = Color.White.copy(alpha = 0.54f),
+                            )
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                listOf("12 AM", "6 AM", "12 PM", "6 PM", "11 PM").forEach { tick ->
+
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    RHYTHM_PHASES.forEachIndexed { idx, pSpec ->
+                        Box(
+                            modifier = Modifier
+                                .weight(phaseShares[idx].toFloat().coerceAtLeast(1f))
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(pSpec.color.copy(alpha = if (idx == activePhaseIdx) 1f else 0.36f))
+                                .clickable(enabled = !forShare) { focusHour = pSpec.peakHour },
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    RHYTHM_PHASES.forEachIndexed { idx, pSpec ->
+                        val active = idx == activePhaseIdx
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .graphicsLayer { alpha = if (active) 1f else 0.50f }
+                                .clickable(enabled = !forShare) { focusHour = pSpec.peakHour }
+                                .padding(vertical = 2.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(pSpec.color))
+                                Text(
+                                    text = "${phaseShares[idx]}%",
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W800,
+                                    fontSize = 15.sp,
+                                    letterSpacing = (-0.4).sp,
+                                    color = Color.White,
+                                )
+                            }
+                            Text(
+                                text = pSpec.name,
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W600,
+                                fontSize = 10.5.sp,
+                                color = Color.White.copy(alpha = 0.74f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(
-                        text = tick,
+                        text = buildAnnotatedString {
+                            append("Peak Day · ")
+                            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
+                                append(peakDayLabel)
+                                if (peakDayMins > 0L) append(" (${grouped(peakDayMins)}m)")
+                            }
+                        },
                         fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W500,
-                        fontSize = 10.sp,
-                        color = Color.White.copy(alpha = 0.48f),
+                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.62f),
+                    )
+                    Text(
+                        text = buildAnnotatedString {
+                            append("Daily Avg · ")
+                            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
+                                append("${grouped(dailyAvgMins)} mins")
+                            }
+                        },
+                        fontFamily = SFProDisplay,
+                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.62f),
                     )
                 }
             }
@@ -2299,249 +3842,237 @@ internal fun ListeningRhythmSlide(
     }
 }
 
-// ── Slide 12.5: Listening Age (Playtime-Weighted Musical Era) ───────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 9: LISTENING AGE — WARM TERRACOTTA-BRONZE ERA PORTRAIT
+// ═══════════════════════════════════════════════════════════════════════════
 
 @Composable
 internal fun ListeningAgeSlide(
     summary: ReplaySummary,
     labels: PeriodLabels,
     ageProfile: ListeningAgeProfile?,
+    isCurrent: Boolean,
+    onTapEraSong: (Song) -> Unit,
     forShare: Boolean = false,
 ) {
-    Column(
+    val ageTarget = ageProfile?.age ?: 24
+    val avgYear = ageProfile?.averageYear ?: LocalDate.now().year
+    val eraTitle = ageProfile?.eraTitle ?: "Modern Rotation"
+    val eraDesc = ageProfile?.eraDescription ?: "Fresh releases and timeless favorites shape your personal era."
+    val decades = ageProfile?.decades.orEmpty()
+    var selectedDecadeIdx by remember(ageProfile) {
+        val peakIdx = decades.indexOfFirst { it.decade == ageProfile?.peakDecade }.takeIf { it >= 0 } ?: 0
+        mutableIntStateOf(peakIdx)
+    }
+
+    val ageAnim = remember(ageTarget) { Animatable(if (forShare) 1f else 0f) }
+    LaunchedEffect(isCurrent, ageTarget, forShare) {
+        if (forShare) ageAnim.snapTo(1f)
+        else if (isCurrent) {
+            ageAnim.snapTo(0f)
+            ageAnim.animateTo(1f, tween(740, easing = FastOutSlowInEasing))
+        }
+    }
+
+    val shownAge = (10 + (ageTarget - 10) * ageAnim.value).roundToInt().coerceIn(10, 99)
+    val capsuleSong = ageProfile?.peakEraSong ?: summary.songs.firstOrNull()?.song
+    val activeDecade = decades.getOrNull(selectedDecadeIdx)
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
-            .padding(
-                top = if (forShare) 38.dp else 74.dp,
-                bottom = if (forShare) 54.dp else 94.dp,
-                start = 24.dp,
-                end = 24.dp,
+            .twilightBackdrop(
+                topColor = Color(0xFF2B140B),
+                midColor = Color(0xFF1B0C0C),
+                bottomColor = Color(0xFF110707),
+                bloomA = Triple(Offset(0.18f, 0.14f), 0.72f, Color(0xFFC46A2A).copy(alpha = 0.56f)),
+                bloomB = Triple(Offset(0.86f, 0.70f), 0.68f, Color(0xFF9A2A34).copy(alpha = 0.48f)),
             ),
-        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        if (ageProfile == null) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidGlass(RoundedCornerShape(28.dp))
-                        .padding(horizontal = 24.dp, vertical = 28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = "LISTENING AGE · ${labels.eyebrowLabel}",
-                        fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W700,
-                        fontSize = 11.sp,
-                        letterSpacing = 1.4.sp,
-                        color = Color.White.copy(alpha = 0.56f),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "Calculating your era…",
-                        fontFamily = ReplayHeavyFont,
-                        fontWeight = FontWeight.W900,
-                        fontSize = 26.sp,
-                        letterSpacing = (-0.7).sp,
-                        color = Color.White,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Matching release years across your top tracks to calculate your musical listening age.",
-                        fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W400,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        color = Color.White.copy(alpha = 0.68f),
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-        } else {
-            Column(Modifier.padding(top = 8.dp)) {
-                Text(
-                    text = "LISTENING AGE · ${labels.eyebrowLabel}",
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W700,
-                    fontSize = 11.5.sp,
-                    letterSpacing = 1.4.sp,
-                    color = Color.White.copy(alpha = 0.58f),
-                )
-                Spacer(Modifier.height(10.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
+                .padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    top = if (forShare) 74.dp else 60.dp,
+                    bottom = if (forShare) 36.dp else 82.dp,
+                ),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column {
+                AppleSentence(mutedPrefix = "Your listening age is", boldMain = "")
+                Spacer(Modifier.height(6.dp))
                 Row(
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = ageProfile.age.toString(),
+                        text = shownAge.toString(),
                         fontFamily = ReplayHeavyFont,
                         fontWeight = FontWeight.W900,
-                        fontSize = 84.sp,
-                        lineHeight = 76.sp,
-                        letterSpacing = (-3.0).sp,
+                        fontSize = 96.sp,
+                        lineHeight = 84.sp,
+                        letterSpacing = (-4.5).sp,
                         color = Color.White,
                     )
                     Text(
-                        text = "years old",
+                        text = "years old.",
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W700,
-                        fontSize = 21.sp,
+                        fontSize = 24.sp,
                         color = Color.White.copy(alpha = 0.78f),
                         modifier = Modifier.padding(bottom = 12.dp),
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .liquidGlass(RoundedCornerShape(999.dp))
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = ageProfile.eraTitle,
-                        fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W700,
-                        fontSize = 13.sp,
-                        color = Color.White,
-                    )
-                    Text(
-                        text = "·  Avg ${ageProfile.averageYear}",
-                        fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W500,
-                        fontSize = 12.5.sp,
-                        color = Color.White.copy(alpha = 0.68f),
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    text = ageProfile.eraDescription,
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
+                            append(eraTitle)
+                        }
+                        withStyle(SpanStyle(color = Color(0xFFFFE0B8).copy(alpha = 0.82f), fontWeight = FontWeight.W600)) {
+                            append(" · Avg $avgYear")
+                        }
+                    },
                     fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W400,
-                    fontSize = 14.5.sp,
+                    fontSize = 16.5.sp,
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = eraDesc,
+                    fontFamily = SFProDisplay,
+                    fontSize = 14.sp,
                     lineHeight = 20.sp,
-                    color = Color.White.copy(alpha = 0.70f),
+                    color = Color.White.copy(alpha = 0.66f),
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // Decade Breakdown Liquid-Glass Card
-                if (ageProfile.decades.isNotEmpty()) {
+            Column {
+                if (decades.isNotEmpty()) {
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.18f))
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .liquidGlass(RoundedCornerShape(26.dp))
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(11.dp),
                     ) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Your Sound by Decade",
-                                fontFamily = SFProDisplay,
-                                fontWeight = FontWeight.W700,
-                                fontSize = 13.5.sp,
-                                color = Color.White,
-                            )
-                            Text(
-                                text = "Peak ${ageProfile.peakDecade}s",
-                                fontFamily = SFProDisplay,
-                                fontWeight = FontWeight.W600,
-                                fontSize = 12.sp,
-                                color = Color.White.copy(alpha = 0.65f),
-                            )
-                        }
-                        ageProfile.decades.forEach { d ->
-                            val isPeak = d.decade == ageProfile.peakDecade
+                        val maxFrac = decades.maxOfOrNull { it.fraction }?.coerceAtLeast(0.05f) ?: 1f
+                        decades.forEachIndexed { idx, d ->
+                            val selected = idx == selectedDecadeIdx
+                            val fill = ((d.fraction / maxFrac).coerceIn(0.06f, 1f)) * ageAnim.value
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !forShare) { selectedDecadeIdx = idx }
+                                    .padding(vertical = 2.dp)
+                                    .offset(x = if (selected) 4.dp else 0.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 Text(
-                                    text = d.label,
+                                    text = "${d.decade}s",
                                     fontFamily = SFProDisplay,
-                                    fontWeight = FontWeight.W700,
-                                    fontSize = 12.5.sp,
-                                    color = if (isPeak) Color.White else Color.White.copy(alpha = 0.62f),
-                                    modifier = Modifier.width(34.dp),
+                                    fontWeight = if (selected) FontWeight.W800 else FontWeight.W700,
+                                    fontSize = 13.5.sp,
+                                    color = if (selected) Color.White else Color.White.copy(alpha = 0.54f),
+                                    modifier = Modifier.width(46.dp),
                                 )
                                 Box(
-                                    modifier = Modifier
+                                    Modifier
                                         .weight(1f)
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.White.copy(alpha = 0.12f)),
+                                        .height(4.5.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.14f)),
                                 ) {
                                     Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(d.fraction.coerceIn(0.05f, 1f))
+                                        Modifier
+                                            .fillMaxWidth(fill)
                                             .fillMaxHeight()
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(if (isPeak) Color.White else Color.White.copy(alpha = 0.45f)),
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (selected) Brush.horizontalGradient(listOf(Color(0xFFF5B461), Color.White))
+                                                else Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.40f), Color.White.copy(alpha = 0.40f))),
+                                            ),
                                     )
                                 }
                                 Text(
                                     text = "${d.percent}%",
                                     fontFamily = SFProDisplay,
-                                    fontWeight = FontWeight.W600,
-                                    fontSize = 12.sp,
-                                    color = if (isPeak) Color.White else Color.White.copy(alpha = 0.58f),
+                                    fontWeight = if (selected) FontWeight.W800 else FontWeight.W700,
+                                    fontSize = 13.sp,
+                                    color = if (selected) Color.White else Color.White.copy(alpha = 0.52f),
                                     textAlign = TextAlign.End,
-                                    modifier = Modifier.width(36.dp),
+                                    modifier = Modifier.width(34.dp),
                                 )
                             }
                         }
                     }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.18f))
                 }
 
-                // Oldest & Newest Track Tiles
-                val oldest = ageProfile.oldestTrack
-                val newest = ageProfile.newestTrack
-                if (oldest != null && newest != null && oldest.first.videoId != newest.first.videoId) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                        GlassStatTile(
-                            value = oldest.second.toString(),
-                            label = "Oldest · ${oldest.first.title}",
-                            modifier = Modifier.weight(1f),
-                            valueSize = 20.dp,
+                if (capsuleSong != null) {
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !forShare) { onTapEraSong(capsuleSong) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Cover(
+                            url = capsuleSong.thumbnailUrl,
+                            fallbackText = capsuleSong.title,
+                            size = 48.dp,
+                            shape = RoundedCornerShape(10.dp),
+                            px = ROW_ART_PX,
+                            elevated = true,
                         )
-                        GlassStatTile(
-                            value = newest.second.toString(),
-                            label = "Newest · ${newest.first.title}",
-                            modifier = Modifier.weight(1f),
-                            valueSize = 20.dp,
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "${capsuleSong.title} · ${capsuleSong.artist}",
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W700,
+                                fontSize = 15.sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (activeDecade != null) {
+                                    "${activeDecade.decade}s Era · ${activeDecade.percent}% of listening"
+                                } else {
+                                    "Signature Era · ${labels.badgeLabel}"
+                                },
+                                fontFamily = SFProDisplay,
+                                fontSize = 12.sp,
+                                color = Color(0xFFFFE0B8).copy(alpha = 0.80f),
+                            )
+                        }
+                        Text(
+                            text = (activeDecade?.decade ?: avgYear).toString(),
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W800,
+                            fontSize = 23.sp,
+                            letterSpacing = (-0.8).sp,
+                            color = Color.White,
                         )
                     }
-                } else if (oldest != null) {
-                    GlassStatTile(
-                        value = oldest.second.toString(),
-                        label = "Defining track · ${oldest.first.title}",
-                        modifier = Modifier.fillMaxWidth(),
-                        valueSize = 20.dp,
-                    )
                 }
             }
         }
     }
 }
 
-// ── Slide 13: Apple Music Replay Poster Summary ─────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// SLIDE 10: SUMMARY POSTER (ORIGINAL WARM GOLD-CRIMSON — KEPT 100% INTACT!)
+// ═══════════════════════════════════════════════════════════════════════════
 
 @Composable
 internal fun SummaryPosterSlide(
     summary: ReplaySummary,
     labels: PeriodLabels,
     forShare: Boolean = false,
+    onPreviewSong: (Song) -> Unit = {},
 ) {
     val topArtists = remember(summary) { summary.artistRows(3) }
     val topSongs = remember(summary) { summary.songRows(3) }
@@ -2549,168 +4080,169 @@ internal fun SummaryPosterSlide(
     val topGenre = remember(summary) { resolvedGenresFor(summary).firstOrNull()?.title }
         ?.replaceFirstChar { it.titlecase(Locale.getDefault()) }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
-            .padding(
-                top = if (forShare) 30.dp else 64.dp,
-                bottom = if (forShare) 24.dp else 92.dp,
+            .twilightBackdrop(
+                topColor = Color(0xFF2D1407),
+                midColor = Color(0xFF1C0B05),
+                bottomColor = Color(0xFF0F0503),
+                bloomA = Triple(Offset(0.14f, 0.12f), 0.72f, Color(0xFFF5B800).copy(alpha = 0.42f)),
+                bloomB = Triple(Offset(0.92f, 0.28f), 0.70f, Color(0xFFC82333).copy(alpha = 0.52f)),
+                bloomC = Triple(Offset(0.28f, 0.58f), 0.74f, Color(0xFFE87A1E).copy(alpha = 0.34f)),
             ),
-        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Replay",
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W800,
-                    fontSize = 23.sp,
-                    letterSpacing = (-0.5).sp,
-                    color = Color.White,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_logo),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(width = 24.dp, height = 16.dp),
-                    )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (forShare) Modifier else Modifier.displayCutoutPadding())
+                .padding(
+                    top = if (forShare) 30.dp else 64.dp,
+                    bottom = if (forShare) 24.dp else 92.dp,
+                ),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = "zen",
+                        text = "Replay",
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W800,
-                        fontSize = 21.sp,
+                        fontSize = 23.sp,
                         letterSpacing = (-0.5).sp,
                         color = Color.White,
                     )
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = labels.posterHeading,
-                fontFamily = ReplayHeavyFont,
-                fontWeight = FontWeight.W900,
-                fontSize = 34.sp,
-                letterSpacing = (-1.1).sp,
-                color = Color.White,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = buildString {
-                    append("${formatMinutes(summary.totalMs)} minutes")
-                    if (topGenre != null) {
-                        append("  ·  ")
-                        append(topGenre)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_logo),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(width = 24.dp, height = 16.dp),
+                        )
+                        Text(
+                            text = "zen",
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W800,
+                            fontSize = 21.sp,
+                            letterSpacing = (-0.5).sp,
+                            color = Color.White,
+                        )
                     }
-                },
-                fontFamily = SFProDisplay,
-                fontWeight = FontWeight.W600,
-                fontSize = 14.sp,
-                color = Color.White.copy(alpha = 0.68f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(start = 22.dp, top = 6.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1.08f)
-                    .fillMaxHeight()
-                    .padding(end = 8.dp),
-                verticalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                if (topArtists.isNotEmpty()) {
-                    PosterListBlock(title = "Top Artists", rows = topArtists, showSubtitle = false)
                 }
-                if (topSongs.isNotEmpty()) {
-                    PosterListBlock(title = "Top Songs", rows = topSongs, showSubtitle = true)
-                }
-                if (topAlbums.isNotEmpty()) {
-                    PosterListBlock(title = "Top Albums", rows = topAlbums, showSubtitle = true)
-                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = labels.posterHeading,
+                    fontFamily = ReplayHeavyFont,
+                    fontWeight = FontWeight.W900,
+                    fontSize = 34.sp,
+                    letterSpacing = (-1.1).sp,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = buildString {
+                        append("${formatMinutes(summary.totalMs)} minutes")
+                        if (topGenre != null) {
+                            append("  ·  ")
+                            append(topGenre)
+                        }
+                    },
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W600,
+                    fontSize = 14.sp,
+                    color = Color.White.copy(alpha = 0.68f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
-            Box(
+            Row(
                 modifier = Modifier
-                    .weight(0.92f)
-                    .fillMaxHeight(),
-                contentAlignment = Alignment.CenterEnd,
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(start = 22.dp, top = 6.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
-                    modifier = Modifier.offset(x = 14.dp),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1.08f)
+                        .fillMaxHeight()
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    val leadArtist = topArtists.firstOrNull()
-                    val leadSong = topSongs.firstOrNull()
-                    val leadAlbum = topAlbums.firstOrNull()
+                    if (topArtists.isNotEmpty()) {
+                        PosterListBlock(title = "Top Artists", rows = topArtists, showSubtitle = false)
+                    }
+                    if (topSongs.isNotEmpty()) {
+                        PosterListBlock(title = "Top Songs", rows = topSongs, showSubtitle = true)
+                    }
+                    if (topAlbums.isNotEmpty()) {
+                        PosterListBlock(title = "Top Albums", rows = topAlbums, showSubtitle = true)
+                    }
+                }
 
-                    if (leadArtist != null) {
-                        Box(
-                            modifier = Modifier
-                                .zIndex(3f)
-                                .offset(x = (-4).dp, y = 16.dp)
-                                .size(134.dp)
-                                .shadow(24.dp, CircleShape, clip = false)
-                                .clip(CircleShape)
-                                .border(1.5.dp, Color.White.copy(alpha = 0.22f), CircleShape),
-                        ) {
-                            Cover(
-                                url = leadArtist.artworkUrl,
-                                fallbackText = leadArtist.title,
-                                size = 134.dp,
-                                shape = CircleShape,
-                                px = CARD_ART_PX,
-                            )
+                Box(
+                    modifier = Modifier
+                        .weight(0.92f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Column(
+                        modifier = Modifier.offset(x = 14.dp),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        val leadArtist = topArtists.firstOrNull()
+                        val leadSong = topSongs.firstOrNull()
+                        val leadAlbum = topAlbums.firstOrNull()
+
+                        if (leadArtist != null) {
+                            Box(
+                                modifier = Modifier
+                                    .zIndex(3f)
+                                    .offset(x = (-4).dp, y = 16.dp)
+                                    .size(134.dp)
+                                    .shadow(24.dp, CircleShape, clip = false)
+                                    .clip(CircleShape)
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                    .clickable(enabled = !forShare) {
+                                        ReplayYear.topSongBy(summary.songs, leadArtist.title, emptySet())?.let(onPreviewSong)
+                                    },
+                            ) {
+                                Cover(leadArtist.artworkUrl, leadArtist.title, 134.dp, CircleShape, CARD_ART_PX)
+                            }
                         }
-                    }
-                    if (leadSong != null) {
-                        Box(
-                            modifier = Modifier
-                                .zIndex(2f)
-                                .size(138.dp)
-                                .shadow(24.dp, RoundedCornerShape(16.dp), clip = false)
-                                .clip(RoundedCornerShape(16.dp)),
-                        ) {
-                            Cover(
-                                url = leadSong.artworkUrl,
-                                fallbackText = leadSong.title,
-                                size = 138.dp,
-                                shape = RoundedCornerShape(16.dp),
-                                px = CARD_ART_PX,
-                            )
+                        if (leadSong != null) {
+                            Box(
+                                modifier = Modifier
+                                    .zIndex(2f)
+                                    .size(138.dp)
+                                    .shadow(24.dp, RoundedCornerShape(16.dp), clip = false)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(enabled = !forShare) {
+                                        summary.songs.firstOrNull()?.song?.let(onPreviewSong)
+                                    },
+                            ) {
+                                Cover(leadSong.artworkUrl, leadSong.title, 138.dp, RoundedCornerShape(16.dp), CARD_ART_PX)
+                            }
                         }
-                    }
-                    if (leadAlbum != null) {
-                        Box(
-                            modifier = Modifier
-                                .zIndex(1f)
-                                .offset(y = (-12).dp)
-                                .size(138.dp)
-                                .shadow(22.dp, RoundedCornerShape(16.dp), clip = false)
-                                .clip(RoundedCornerShape(16.dp)),
-                        ) {
-                            Cover(
-                                url = leadAlbum.artworkUrl,
-                                fallbackText = leadAlbum.title,
-                                size = 138.dp,
-                                shape = RoundedCornerShape(16.dp),
-                                px = CARD_ART_PX,
-                            )
+                        if (leadAlbum != null) {
+                            Box(
+                                modifier = Modifier
+                                    .zIndex(1f)
+                                    .offset(y = (-12).dp)
+                                    .size(138.dp)
+                                    .shadow(22.dp, RoundedCornerShape(16.dp), clip = false)
+                                    .clip(RoundedCornerShape(16.dp)),
+                            ) {
+                                Cover(leadAlbum.artworkUrl, leadAlbum.title, 138.dp, RoundedCornerShape(16.dp), CARD_ART_PX)
+                            }
                         }
                     }
                 }
@@ -2769,195 +4301,209 @@ private fun PosterListBlock(title: String, rows: List<ReplayRow>, showSubtitle: 
     }
 }
 
-// ── New 9:16 Shareable Card Renderer (Matches New Replay Slides 1:1) ────────
+// ═══════════════════════════════════════════════════════════════════════════
+// 9:16 SHAREABLE STORY RENDERER (V26 EXACT EXPORTS — ZERO LIQUID GLASS)
+// ═══════════════════════════════════════════════════════════════════════════
 
 @Composable
 internal fun ReplayDeckShareCard(
     summary: ReplaySummary,
     slide: DeckSlide,
     artistIndex: Int,
-    genreIndex: Int,
+    songIndex: Int = 0,
+    albumIndex: Int = 0,
+    genreIndex: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val localizedLabel = remember(summary) { summary.localizedLabel(context) }
     val labels = remember(summary, localizedLabel) { periodLabelsFor(summary, localizedLabel) }
-    val resolvedGenres = remember(summary) { resolvedGenresFor(summary) }
     val effectiveSlide = if (slide is DeckSlide.Welcome) DeckSlide.SummaryPoster else slide
 
-    val artUrl: String? = remember(summary, effectiveSlide, artistIndex, genreIndex, resolvedGenres) {
-        val topSongArt = summary.songs.firstOrNull()?.song?.thumbnailUrl
+    Box(modifier = modifier.background(Color(0xFF0E0D14))) {
         when (effectiveSlide) {
-            DeckSlide.Welcome, DeckSlide.SummaryPoster -> topSongArt
-            DeckSlide.ListeningTime -> summary.artists.firstOrNull()?.artworkUrl ?: topSongArt
-            DeckSlide.TopArtistsCards -> summary.artists.getOrNull(artistIndex)?.artworkUrl ?: topSongArt
-            is DeckSlide.SongMosaicReveal -> summary.songs.getOrNull(effectiveSlide.songIndex)?.song?.thumbnailUrl ?: topSongArt
-            DeckSlide.TopSongsList -> topSongArt
-            is DeckSlide.AlbumVinylReveal -> summary.albums.getOrNull(effectiveSlide.albumIndex)?.artworkUrl ?: topSongArt
-            DeckSlide.TopAlbumsList -> summary.albums.firstOrNull()?.artworkUrl ?: topSongArt
-            DeckSlide.TopGenres -> {
-                val g = resolvedGenres.getOrNull(genreIndex)?.title
-                val artistForGenre = g?.let { name -> summary.artists.firstOrNull { name in ArtistFacts.genresFor(it.title) } }
-                artistForGenre?.artworkUrl ?: topSongArt
-            }
-            DeckSlide.ListeningRhythm -> summary.albums.firstOrNull()?.artworkUrl ?: topSongArt
-            DeckSlide.ListeningAge -> computeListeningAge(summary)?.peakEraSong?.thumbnailUrl ?: topSongArt
-        }
-    }
-
-    val coverPalette = rememberArtworkColors(artUrl)
-    val backdropPalette = if (effectiveSlide is DeckSlide.SummaryPoster) POSTER_MESH_PALETTE else coverPalette
-    val backdropKey = if (effectiveSlide is DeckSlide.SummaryPoster) "share-poster" else (artUrl ?: effectiveSlide.toString())
-
-    Box(modifier = modifier.background(Color.Black)) {
-        MeshGradientBackground(
-            palette = backdropPalette,
-            trackKey = backdropKey,
-            animated = false,
-        )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.36f),
-                        0.45f to Color.Black.copy(alpha = 0.48f),
-                        1.00f to Color.Black.copy(alpha = 0.64f),
-                    ),
-                ),
-        )
-
-        when (effectiveSlide) {
-            DeckSlide.ListeningTime -> ListeningTimeSlide(summary, labels, forShare = true)
             DeckSlide.TopArtistsCards -> {
                 val artists = remember(summary) { summary.artistRows(5) }
                 val safeIdx = artistIndex.coerceIn(0, (artists.size - 1).coerceAtLeast(0))
                 val artist = artists.getOrNull(safeIdx)
                 if (artist != null) {
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(top = 44.dp, bottom = 56.dp, start = 30.dp, end = 30.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .twilightBackdrop(
+                                topColor = Color(0xFF0E0D14),
+                                midColor = Color(0xFF0E0D14),
+                                bottomColor = Color(0xFF0E0D14),
+                                bloomA = Triple(Offset(0.10f, 0.08f), 0.66f, Color(0xFF5446B6).copy(alpha = 0.52f)),
+                                bloomB = Triple(Offset(0.92f, 0.94f), 0.66f, Color(0xFF4E42B2).copy(alpha = 0.56f)),
+                            ),
                     ) {
-                        Text(
-                            text = "${KICKERS.getOrElse(safeIdx) { "My #${safeIdx + 1} Artist" }} · ${labels.badgeLabel}",
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W700,
-                            fontSize = 19.sp,
-                            letterSpacing = (-0.3).sp,
-                            color = Color.White.copy(alpha = 0.92f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(18.dp))
-                        ArtistCollectorCard(
-                            artist = artist,
-                            rankIndex = safeIdx,
-                            stripLabel = labels.stripLabel,
+                        Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(438.dp)
-                                .graphicsLayer { rotationZ = -1.6f },
-                        )
+                                .fillMaxSize()
+                                .padding(top = 52.dp, bottom = 34.dp, start = 24.dp, end = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = ARTIST_KICKERS.getOrElse(safeIdx) { "My #${safeIdx + 1} Artist" },
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W800,
+                                fontSize = 26.sp,
+                                letterSpacing = 0.4.sp,
+                                color = Color(0xFFC2BEF6),
+                                textAlign = TextAlign.Center,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                ArtistCollectorCard(
+                                    artist = artist,
+                                    rankIndex = safeIdx,
+                                    labels = labels,
+                                    largeShareScale = true,
+                                    modifier = Modifier
+                                        .width(344.dp)
+                                        .height(470.dp)
+                                        .graphicsLayer { rotationZ = 2.4f },
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFC5C1FB)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_logo),
+                                        contentDescription = null,
+                                        tint = Color(0xFF141226),
+                                        modifier = Modifier.size(width = 20.dp, height = 14.dp),
+                                    )
+                                }
+                                Text(
+                                    text = "ZEN  MUSIC  /  REPLAY",
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W800,
+                                    fontSize = 14.5.sp,
+                                    letterSpacing = 1.0.sp,
+                                    color = Color(0xFFC5C1FB),
+                                )
+                            }
+                        }
                     }
                 } else {
                     SummaryPosterSlide(summary, labels, forShare = true)
                 }
             }
-            is DeckSlide.SongMosaicReveal -> SongMosaicRevealSlide(
+
+            DeckSlide.TopSongsList -> Top5EditorialSharePoster(
+                heading = "My Top 5 Songs",
+                subline = "${labels.badgeLabel} Rotation · ${summary.distinctSongs} songs played",
+                footerLeft = "${grouped(summary.totalPlays.toLong())} TOTAL PLAYS",
+                rows = remember(summary) { summary.songRows(5) },
+                isAlbums = false,
+            )
+
+            DeckSlide.TopAlbumsList -> Top5EditorialSharePoster(
+                heading = "My Top 5 Albums",
+                subline = "Front to Back · ${labels.badgeLabel}",
+                footerLeft = "${formatMinutes(summary.albums.take(5).sumOf { it.ms })} ALBUM MINS",
+                rows = remember(summary) { summary.albumRows(5) },
+                isAlbums = true,
+            )
+
+            DeckSlide.ListeningTime -> ListeningTimeSlide(summary, labels, isCurrent = true, onPreviewSong = {}, forShare = true)
+            DeckSlide.SongRevealCarousel -> SongRevealCarouselSlide(
                 summary = summary,
                 labels = labels,
-                rank = effectiveSlide.rank,
-                songIndex = effectiveSlide.songIndex,
+                activeIndex = songIndex,
                 isCurrent = true,
                 replaySeed = 0,
+                onActiveIndexChange = {},
                 onTapCover = {},
                 staticSettled = true,
             )
-            DeckSlide.TopSongsList -> StackedTopListSlide(
-                eyebrow = labels.eyebrowLabel,
-                heading = "Your top songs",
-                rows = remember(summary) { summary.songRows(5) },
-                onTapRow = {},
-                forShare = true,
+            DeckSlide.AlbumRevealCarousel -> AlbumFlipCarouselSlide(
+                summary = summary,
+                labels = labels,
+                activeIndex = albumIndex,
+                isCurrent = true,
+                replaySeed = 0,
+                onActiveIndexChange = {},
+                onPreviewTrack = { _, _ -> },
+                staticSettled = true,
             )
-            is DeckSlide.AlbumVinylReveal -> {
-                val album = summary.albums.getOrNull(effectiveSlide.albumIndex)
-                val albumPalette = rememberArtworkColors(album?.artworkUrl)
-                AlbumVinylRevealSlide(
-                    summary = summary,
-                    labels = labels,
-                    palette = albumPalette,
-                    rank = effectiveSlide.rank,
-                    albumIndex = effectiveSlide.albumIndex,
-                    isCurrent = true,
-                    replaySeed = 0,
-                    onTapAlbum = {},
-                    staticSettled = true,
-                )
-            }
-            DeckSlide.TopAlbumsList -> StackedTopListSlide(
-                eyebrow = labels.eyebrowLabel,
-                heading = "Your top albums",
-                rows = remember(summary) { summary.albumRows(5) },
-                onTapRow = {},
-                forShare = true,
-            )
-            DeckSlide.TopGenres -> TopGenresSlide(
+            DeckSlide.TopGenres -> TopGenresSoundstageSlide(
                 summary = summary,
                 labels = labels,
                 activeGenreIndex = genreIndex,
-                muted = true,
+                muted = false,
+                isCurrent = true,
                 onSelectGenre = {},
                 forShare = true,
             )
-            DeckSlide.ListeningRhythm -> ListeningRhythmSlide(summary, labels, forShare = true)
+            DeckSlide.ListeningRhythm -> ListeningRhythmSlide(summary, labels, isCurrent = true, forShare = true)
             DeckSlide.ListeningAge -> ListeningAgeSlide(
                 summary = summary,
                 labels = labels,
                 ageProfile = remember(summary) { computeListeningAge(summary) },
+                isCurrent = true,
+                onTapEraSong = {},
                 forShare = true,
             )
             DeckSlide.Welcome, DeckSlide.SummaryPoster -> SummaryPosterSlide(summary, labels, forShare = true)
         }
 
-        // Clean brand footer on non-poster cards (poster already has Replay + zen header)
-        if (effectiveSlide !is DeckSlide.SummaryPoster) {
+        val needsHeader = effectiveSlide !is DeckSlide.SummaryPoster &&
+            effectiveSlide !is DeckSlide.TopArtistsCards &&
+            effectiveSlide !is DeckSlide.TopSongsList &&
+            effectiveSlide !is DeckSlide.TopAlbumsList
+        if (needsHeader) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                    .padding(horizontal = 24.dp, vertical = 22.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = labels.stripLabel,
+                    text = "Replay",
                     fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W700,
-                    fontSize = 11.sp,
-                    letterSpacing = 1.2.sp,
-                    color = Color.White.copy(alpha = 0.56f),
+                    fontWeight = FontWeight.W800,
+                    fontSize = 20.sp,
+                    letterSpacing = (-0.5).sp,
+                    color = Color.White,
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_logo),
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.78f),
-                        modifier = Modifier.size(width = 18.dp, height = 12.dp),
+                        tint = Color.White,
+                        modifier = Modifier.size(width = 20.dp, height = 13.dp),
                     )
                     Text(
                         text = "zen",
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W800,
-                        fontSize = 15.sp,
+                        fontSize = 19.sp,
                         letterSpacing = (-0.4).sp,
-                        color = Color.White.copy(alpha = 0.82f),
+                        color = Color.White,
                     )
                 }
             }
@@ -2965,7 +4511,223 @@ internal fun ReplayDeckShareCard(
     }
 }
 
-// ── Top 20 Songs Bottom Sheet Content ───────────────────────────────────────
+@Composable
+private fun Top5EditorialSharePoster(
+    heading: String,
+    subline: String,
+    footerLeft: String,
+    rows: List<ReplayRow>,
+    isAlbums: Boolean,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .twilightBackdrop(
+                topColor = if (isAlbums) Color(0xFF1D1030) else Color(0xFF270B18),
+                midColor = if (isAlbums) Color(0xFF130B22) else Color(0xFF150916),
+                bottomColor = if (isAlbums) Color(0xFF0A0714) else Color(0xFF0B060E),
+                bloomA = if (isAlbums) Triple(Offset(0.84f, 0.14f), 0.72f, Color(0xFF8644C6).copy(alpha = 0.60f))
+                else Triple(Offset(0.14f, 0.12f), 0.72f, Color(0xFFBE224E).copy(alpha = 0.62f)),
+                bloomB = if (isAlbums) Triple(Offset(0.14f, 0.78f), 0.68f, Color(0xFFB0306C).copy(alpha = 0.50f))
+                else Triple(Offset(0.88f, 0.72f), 0.68f, Color(0xFF622C98).copy(alpha = 0.56f)),
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 26.dp, vertical = 32.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Replay",
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W800,
+                    fontSize = 20.sp,
+                    letterSpacing = (-0.5).sp,
+                    color = Color.White,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_logo),
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(width = 20.dp, height = 13.dp),
+                    )
+                    Text(
+                        text = "zen",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W800,
+                        fontSize = 19.sp,
+                        letterSpacing = (-0.4).sp,
+                        color = Color.White,
+                    )
+                }
+            }
+
+            Column {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    rows.getOrNull(1)?.let { r2 ->
+                        Box(
+                            modifier = Modifier
+                                .offset(x = (-82).dp, y = 8.dp)
+                                .graphicsLayer { rotationZ = -10f; alpha = 0.90f }
+                                .size(106.dp)
+                                .shadow(20.dp, RoundedCornerShape(16.dp), clip = false)
+                                .clip(RoundedCornerShape(16.dp))
+                                .border(1.5.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(16.dp)),
+                        ) { Cover(r2.artworkUrl, r2.title, 106.dp, RoundedCornerShape(16.dp), CARD_ART_PX) }
+                    }
+                    rows.getOrNull(2)?.let { r3 ->
+                        Box(
+                            modifier = Modifier
+                                .offset(x = 82.dp, y = 8.dp)
+                                .graphicsLayer { rotationZ = 10f; alpha = 0.90f }
+                                .size(106.dp)
+                                .shadow(20.dp, RoundedCornerShape(16.dp), clip = false)
+                                .clip(RoundedCornerShape(16.dp))
+                                .border(1.5.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(16.dp)),
+                        ) { Cover(r3.artworkUrl, r3.title, 106.dp, RoundedCornerShape(16.dp), CARD_ART_PX) }
+                    }
+                    rows.getOrNull(0)?.let { r1 ->
+                        Box(
+                            modifier = Modifier
+                                .zIndex(3f)
+                                .graphicsLayer { rotationZ = -1.5f }
+                                .size(134.dp)
+                                .shadow(24.dp, RoundedCornerShape(16.dp), clip = false)
+                                .clip(RoundedCornerShape(16.dp))
+                                .border(1.5.dp, Color.White.copy(alpha = 0.26f), RoundedCornerShape(16.dp)),
+                        ) { Cover(r1.artworkUrl, r1.title, 134.dp, RoundedCornerShape(16.dp), CARD_ART_PX) }
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = heading,
+                    fontFamily = ReplayHeavyFont,
+                    fontWeight = FontWeight.W900,
+                    fontSize = 27.sp,
+                    letterSpacing = (-0.9).sp,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = subline,
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.W600,
+                    fontSize = 12.5.sp,
+                    color = Color.White.copy(alpha = 0.62f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rows.forEachIndexed { idx, row ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(if (idx == 0) Color(0xFF23162A) else Color(0xFF16101C))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "${idx + 1}",
+                                fontFamily = ReplayHeavyFont,
+                                fontWeight = FontWeight.W900,
+                                fontSize = 15.sp,
+                                color = if (idx == 0) Color(0xFFF8D48C) else Color.White.copy(alpha = 0.50f),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.width(18.dp),
+                            )
+                            Cover(row.artworkUrl, row.title, 40.dp, RoundedCornerShape(8.dp), ROW_ART_PX)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = row.title,
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W800,
+                                    fontSize = 14.5.sp,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!row.subtitle.isNullOrBlank()) {
+                                    Text(
+                                        text = row.subtitle,
+                                        fontFamily = SFProDisplay,
+                                        fontSize = 12.sp,
+                                        color = Color.White.copy(alpha = 0.64f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = if (isAlbums) formatMinsOnly(row.ms) else grouped(row.plays.toLong()),
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W800,
+                                    fontSize = 13.sp,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = if (isAlbums) "${row.plays} plays" else formatMinsOnly(row.ms),
+                                    fontFamily = SFProDisplay,
+                                    fontSize = 10.5.sp,
+                                    color = Color.White.copy(alpha = 0.54f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = footerLeft,
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 11.sp,
+                        letterSpacing = 0.7.sp,
+                        color = Color.White.copy(alpha = 0.64f),
+                    )
+                    Text(
+                        text = "ZEN MUSIC / REPLAY",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 11.sp,
+                        letterSpacing = 0.7.sp,
+                        color = Color.White.copy(alpha = 0.64f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// TOP 20 SONGS BOTTOM SHEET (SOLID MATTE DARK — ZERO LIQUID GLASS)
+// ═══════════════════════════════════════════════════════════════════════════
 
 @Composable
 internal fun Top20SongsSheetContent(
@@ -3001,8 +4763,9 @@ internal fun Top20SongsSheetContent(
             )
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .liquidGlassCircle()
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF22212E))
                     .clickable(onClick = onClose),
                 contentAlignment = Alignment.Center,
             ) {
@@ -3018,15 +4781,14 @@ internal fun Top20SongsSheetContent(
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             itemsIndexed(songs, key = { idx, item -> "$idx-${item.song.videoId}" }) { idx, entry ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color.White.copy(alpha = 0.06f))
-                        .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF1A1924))
                         .clickable { onSelectSong(entry.song) }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -3036,7 +4798,7 @@ internal fun Top20SongsSheetContent(
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W700,
                         fontSize = 13.5.sp,
-                        color = Color.White.copy(alpha = 0.48f),
+                        color = if (idx == 0) Color(0xFFF8D48C) else Color.White.copy(alpha = 0.48f),
                         textAlign = TextAlign.Center,
                         modifier = Modifier.width(24.dp),
                     )
@@ -3045,7 +4807,7 @@ internal fun Top20SongsSheetContent(
                         url = entry.song.thumbnailUrl,
                         fallbackText = entry.song.title,
                         size = 44.dp,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         px = ROW_ART_PX,
                     )
                     Spacer(Modifier.width(12.dp))
@@ -3053,7 +4815,7 @@ internal fun Top20SongsSheetContent(
                         Text(
                             text = entry.song.title,
                             fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W600,
+                            fontWeight = FontWeight.W700,
                             fontSize = 14.5.sp,
                             color = Color.White,
                             maxLines = 1,
@@ -3064,7 +4826,7 @@ internal fun Top20SongsSheetContent(
                             fontFamily = SFProDisplay,
                             fontWeight = FontWeight.W400,
                             fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.64f),
+                            color = Color.White.copy(alpha = 0.62f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -3075,7 +4837,7 @@ internal fun Top20SongsSheetContent(
                             text = "${grouped(entry.plays.toLong())} plays",
                             fontFamily = SFProDisplay,
                             fontWeight = FontWeight.W700,
-                            fontSize = 13.5.sp,
+                            fontSize = 13.sp,
                             color = Color.White,
                         )
                         Text(

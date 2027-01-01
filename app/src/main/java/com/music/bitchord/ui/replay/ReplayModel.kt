@@ -39,15 +39,10 @@ class ReplayState(
     val period: ReplayPeriod,
     val summary: ReplaySummary?,
     val loading: Boolean,
-    /**
-     * `MM/YY` of the first month this device recorded anything, for the card.
-     *
-     * Deliberately all-time rather than the open period's own first month: a
-     * card that says "member since" has to mean since you started, and reading
-     * it off the period would have it announce a new membership every time the
-     * chips were switched to This month.
-     */
     val memberSince: String?,
+    val selectedYear: Int? = null,
+    val availableYears: List<Int> = emptyList(),
+    val onSelectYear: (Int?) -> Unit = {},
 )
 
 /**
@@ -65,53 +60,75 @@ class ReplayState(
 @Composable
 fun rememberReplayState(active: Boolean, pageOpen: Boolean): Pair<ReplayState, (ReplayPeriod) -> Unit> {
     var picked by rememberSaveable { mutableStateOf(ReplayPeriod.ALL_TIME) }
-    LaunchedEffect(pageOpen) { if (!pageOpen) picked = ReplayPeriod.ALL_TIME }
-    // Read straight off [pageOpen] rather than waiting for the reset above, so
-    // the frame the page closes on already asks for Lifetime.
+    var selectedYear by rememberSaveable { mutableStateOf<Int?>(null) }
+    LaunchedEffect(pageOpen) {
+        if (!pageOpen) {
+            picked = ReplayPeriod.ALL_TIME
+            selectedYear = null
+        }
+    }
     val period = if (pageOpen) picked else ReplayPeriod.ALL_TIME
+    val effectiveYear = if (pageOpen && period == ReplayPeriod.THIS_YEAR) {
+        selectedYear ?: LocalDate.now().year
+    } else {
+        null
+    }
     var summary by remember { mutableStateOf<ReplaySummary?>(null) }
     var loading by remember { mutableStateOf(true) }
     var memberSince by remember { mutableStateOf<String?>(null) }
+    var availableYears by remember { mutableStateOf<List<Int>>(listOf(LocalDate.now().year)) }
 
     LaunchedEffect(active) {
         if (!active) return@LaunchedEffect
-        // A directory listing, so off the composition's thread.
-        memberSince = withContext(Dispatchers.IO) {
-            ListeningStats.allMonths().firstOrNull()?.let {
+        val (since, years) = withContext(Dispatchers.IO) {
+            val months = ListeningStats.allMonths()
+            val first = months.firstOrNull()?.let {
                 "%02d/%02d".format(Locale.ROOT, it.monthValue, it.year % 100)
             }
+            first to ListeningStats.availableYears()
         }
+        memberSince = since
+        availableYears = years
     }
-    LaunchedEffect(period, active) {
+    LaunchedEffect(period, effectiveYear, active) {
         if (!active) return@LaunchedEffect
-        // Only the first read shows a spinner. Switching period must not blank
-        // the charts for the beat it takes to merge the files — that reads as
-        // the page breaking rather than as it answering a different question.
         loading = summary == null
-        summary = ListeningStats.summary(period)
+        summary = ListeningStats.summary(period, effectiveYear)
         loading = false
 
-        // Artist pictures and pages arrive after the page has been built — see
-        // [ArtistFacts.revision] — so the charts are rebuilt when they do.
-        //
-        // Collected inside the effect rather than as composed state on purpose:
-        // this function is called from the app's root, so a revision held as
-        // state would recompose the whole tree every time a lookup landed, even
-        // with the Replay closed. `collectLatest` gives the debounce for free —
-        // a burst of lookups cancels each pending delay and only the last one
-        // gets as far as a rebuild.
-        // So do other devices' months, when a sync brings newer ones down.
         merge(ArtistFacts.revision.drop(1), ListeningStats.peerRevision.drop(1)).collectLatest {
             delay(SETTLE_MILLIS)
-            summary = ListeningStats.summary(period)
+            availableYears = withContext(Dispatchers.IO) { ListeningStats.availableYears() }
+            summary = ListeningStats.summary(period, effectiveYear)
         }
     }
-    // The page keeps the last tab's charts up while the next one is read (see
-    // above). Outside it they would be the wrong numbers: the tab the page was
-    // left on, shown on the Library's Lifetime cards until Lifetime arrives.
-    val shown = summary?.takeIf { pageOpen || it.period == period }
-    return ReplayState(period, shown, loading || (summary != null && shown == null), memberSince) to
-        { next: ReplayPeriod -> picked = next }
+    val shown = summary?.takeIf { pageOpen || (it.period == period && it.year == effectiveYear) }
+    val onSelectYear: (Int?) -> Unit = { yr ->
+        if (yr == null) {
+            selectedYear = null
+            picked = ReplayPeriod.ALL_TIME
+        } else {
+            selectedYear = yr
+            picked = ReplayPeriod.THIS_YEAR
+        }
+    }
+    val onSelectPeriod: (ReplayPeriod) -> Unit = { next ->
+        picked = next
+        if (next == ReplayPeriod.THIS_YEAR) {
+            if (selectedYear == null) selectedYear = LocalDate.now().year
+        } else {
+            selectedYear = null
+        }
+    }
+    return ReplayState(
+        period = period,
+        summary = shown,
+        loading = loading || (summary != null && shown == null),
+        memberSince = memberSince,
+        selectedYear = effectiveYear,
+        availableYears = availableYears,
+        onSelectYear = onSelectYear,
+    ) to onSelectPeriod
 }
 
 /** How long a burst of artist lookups is allowed to settle before a rebuild. */
@@ -216,7 +233,7 @@ fun ReplaySummary.localizedLabel(context: Context): String = when (period) {
     ReplayPeriod.THIS_MONTH -> DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
         .format(LocalDate.now())
         .replaceFirstChar { it.titlecase(Locale.getDefault()) }
-    ReplayPeriod.THIS_YEAR -> LocalDate.now().year.toString()
+    ReplayPeriod.THIS_YEAR -> (year ?: LocalDate.now().year).toString()
     ReplayPeriod.ALL_TIME -> context.getString(R.string.all_time)
 }
 

@@ -92,16 +92,21 @@ fun ReplayShareSheet(
     val scope = rememberCoroutineScope()
     val layer = rememberGraphicsLayer()
 
-    val (targetSlide, artistIdx, genreIdx) = remember(summary, page) {
+    val selection = remember(summary, page) {
         if (page == null) ReplayShareSelection.clear()
         resolveShareSlide(summary, page)
     }
+    val targetSlide = selection.slide
+    val artistIdx = selection.artistIndex
+    val songIdx = selection.songIndex
+    val albumIdx = selection.albumIndex
+    val genreIdx = selection.genreIndex
 
-    var poster by remember(summary, page, targetSlide, artistIdx, genreIdx) { mutableStateOf<Bitmap?>(null) }
-    var failed by remember(summary, page, targetSlide, artistIdx, genreIdx) { mutableStateOf(false) }
-    var saved by remember(summary, page, targetSlide, artistIdx, genreIdx) { mutableStateOf(false) }
+    var poster by remember(summary, page, selection) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(summary, page, selection) { mutableStateOf(false) }
+    var saved by remember(summary, page, selection) { mutableStateOf(false) }
 
-    LaunchedEffect(summary, page, targetSlide, artistIdx, genreIdx) {
+    LaunchedEffect(summary, page, selection) {
         delay(SETTLE_MS)
         val captured = runCatching {
             layer.toImageBitmap().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
@@ -169,6 +174,8 @@ fun ReplayShareSheet(
                         summary = summary,
                         slide = targetSlide,
                         artistIndex = artistIdx,
+                        songIndex = songIdx,
+                        albumIndex = albumIdx,
                         genreIndex = genreIdx,
                         modifier = Modifier
                             .requiredSize(SHARE_CARD_WIDTH.dp, SHARE_CARD_HEIGHT.dp)

@@ -27,8 +27,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -294,14 +300,136 @@ private fun Heading(state: ReplayState, onPeriodChange: (ReplayPeriod) -> Unit, 
             fontWeight = FontWeight.W800,
             color = textColor,
         )
-        Text(
-            text = state.summary?.localizedLabel(context) ?: state.period.localizedChip(context),
-            style = MaterialTheme.typography.titleMedium,
-            color = textColor.copy(alpha = 0.6f),
-        )
+        Spacer(Modifier.height(2.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = state.summary?.localizedLabel(context) ?: state.period.localizedChip(context),
+                style = MaterialTheme.typography.titleMedium,
+                color = textColor.copy(alpha = 0.6f),
+            )
+            YearArchiveDropdown(
+                period = state.period,
+                selectedYear = state.selectedYear,
+                availableYears = state.availableYears,
+                dark = dark,
+                onSelectYear = state.onSelectYear,
+            )
+        }
         Spacer(Modifier.height(14.dp))
         PeriodPicker(state.period, onPeriodChange, dark)
         Spacer(Modifier.height(18.dp))
+    }
+}
+
+@Composable
+private fun YearArchiveDropdown(
+    period: ReplayPeriod,
+    selectedYear: Int?,
+    availableYears: List<Int>,
+    dark: Boolean,
+    onSelectYear: (Int?) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val textColor = if (dark) Color.White else Color.Black
+    val pillBg = if (dark) Color(0xFF1D1C26) else Color.Black.copy(alpha = 0.08f)
+    val menuBg = if (dark) Color(0xFF171620) else Color.White
+    val activeLabel = when {
+        period == ReplayPeriod.THIS_YEAR && selectedYear != null -> selectedYear.toString()
+        period == ReplayPeriod.ALL_TIME -> "By year"
+        else -> "Years"
+    }
+
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(pillBg)
+                .border(1.dp, textColor.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                .clickable { expanded = true }
+                .padding(start = 11.dp, end = 7.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = activeLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.W700,
+                color = textColor.copy(alpha = 0.90f),
+                maxLines = 1,
+            )
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowUp,
+                contentDescription = "Choose year",
+                tint = textColor.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer { rotationZ = if (expanded) 0f else 180f },
+            )
+        }
+
+        MaterialTheme(
+            shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(16.dp)),
+        ) {
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.background(menuBg),
+            ) {
+                val isAllTime = period == ReplayPeriod.ALL_TIME
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.all_time),
+                            fontWeight = if (isAllTime) FontWeight.W800 else FontWeight.W600,
+                            color = textColor,
+                        )
+                    },
+                    trailingIcon = if (isAllTime) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = textColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        onSelectYear(null)
+                    },
+                )
+                availableYears.forEach { yr ->
+                    val isSelectedYear = period == ReplayPeriod.THIS_YEAR && selectedYear == yr
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "$yr Replay",
+                                fontWeight = if (isSelectedYear) FontWeight.W800 else FontWeight.W600,
+                                color = textColor,
+                            )
+                        },
+                        trailingIcon = if (isSelectedYear) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = textColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            expanded = false
+                            onSelectYear(yr)
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

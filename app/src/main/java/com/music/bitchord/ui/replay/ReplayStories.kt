@@ -6,15 +6,15 @@ import android.view.Window
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,7 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -63,7 +63,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -89,17 +88,21 @@ import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ReplaySummary
 import com.music.bitchord.data.stats.TrackReleaseYears
 import com.music.bitchord.data.stats.computeListeningAge
-import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
-import com.music.bitchord.ui.player.rememberArtworkColors
 import com.music.bitchord.ui.replay.year.ReplayYear
 import com.music.bitchord.ui.replay.year.YearClipPlayer
 import com.music.bitchord.ui.theme.SFProDisplay
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Full-screen immersive vertical-scroll Replay experience driven directly by whichever
- * period (Weekly, Monthly, Yearly, or Lifetime) was selected on [ReplayScreen].
+ * Full-screen Twilight v26 vertical-scroll Replay experience driven by whichever
+ * period or historical year was selected on [ReplayScreen].
+ *
+ * Features borderless top HUD, solid matte action controls (zero liquid glass),
+ * automatic HUD hiding during reveal animations, horizontal #1/#2/#3 song & 3D flip
+ * album carousels, Spotify-style collectible artist passes, Editorial Soundstage genres,
+ * and clean 9:16 share exports.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,9 +123,12 @@ fun ReplayStories(
     val pagerState = rememberPagerState(initialPage = initialIdx, pageCount = { slides.size })
 
     var activeArtistIdx by remember(summary) { mutableIntStateOf(0) }
+    var activeSongIdx by remember(summary) { mutableIntStateOf(0) }
+    var activeAlbumIdx by remember(summary) { mutableIntStateOf(0) }
     var activeGenreIdx by remember(summary) { mutableIntStateOf(0) }
     var replaySeed by remember { mutableIntStateOf(0) }
     var muted by remember { mutableStateOf(false) }
+    var hudHidden by remember { mutableStateOf(false) }
     var showTop20 by remember { mutableStateOf(false) }
     var previewOverride by remember { mutableStateOf<Pair<Song?, String?>?>(null) }
 
@@ -168,8 +174,27 @@ fun ReplayStories(
     val currentIdx = pagerState.currentPage.coerceIn(0, slides.lastIndex)
     val currentSlide = slides[currentIdx]
 
-    LaunchedEffect(currentIdx) {
+    // Auto-hide HUD briefly whenever an entrance/reveal animation plays
+    LaunchedEffect(currentIdx, replaySeed) {
         previewOverride = null
+        val hideMs = when (slides[currentIdx]) {
+            DeckSlide.ListeningTime -> 880L
+            DeckSlide.SongRevealCarousel -> 1_320L
+            DeckSlide.TopSongsList -> 520L
+            DeckSlide.AlbumRevealCarousel -> 620L
+            DeckSlide.TopAlbumsList -> 520L
+            DeckSlide.TopGenres -> 500L
+            DeckSlide.ListeningRhythm -> 780L
+            DeckSlide.ListeningAge -> 680L
+            else -> 0L
+        }
+        if (hideMs > 0L) {
+            hudHidden = true
+            delay(hideMs)
+            hudHidden = false
+        } else {
+            hudHidden = false
+        }
     }
 
     val yearRevision by TrackReleaseYears.revision.collectAsState()
@@ -190,13 +215,13 @@ fun ReplayStories(
                 val byArtist = artist?.let { ReplayYear.topSongBy(summary.songs, it.title, emptySet()) } ?: topSong
                 byArtist to (artist?.artworkUrl ?: byArtist?.thumbnailUrl)
             }
-            is DeckSlide.SongMosaicReveal -> {
-                val s = summary.songs.getOrNull(slide.songIndex)?.song ?: topSong
+            DeckSlide.SongRevealCarousel -> {
+                val s = summary.songs.getOrNull(activeSongIdx)?.song ?: topSong
                 s to s?.thumbnailUrl
             }
             DeckSlide.TopSongsList -> topSong to topSong?.thumbnailUrl
-            is DeckSlide.AlbumVinylReveal -> {
-                val album = summary.albums.getOrNull(slide.albumIndex)
+            DeckSlide.AlbumRevealCarousel -> {
+                val album = summary.albums.getOrNull(activeAlbumIdx)
                 val track = album?.let { al ->
                     summary.songs.firstOrNull { it.song.albumName.equals(al.title, ignoreCase = true) }?.song
                 } ?: topSong
@@ -226,20 +251,28 @@ fun ReplayStories(
         }
     }
 
-    val slideSongAndArt = remember(summary, resolvedGenres, ageProfile, currentSlide, activeArtistIdx, activeGenreIdx) {
+    val slideSongAndArt = remember(
+        summary, resolvedGenres, ageProfile, currentSlide,
+        activeArtistIdx, activeSongIdx, activeAlbumIdx, activeGenreIdx,
+    ) {
         songAndArtFor(currentSlide)
     }
 
     val activeSong = previewOverride?.first ?: slideSongAndArt.first
-    val activeArtUrl = previewOverride?.second ?: slideSongAndArt.second
 
     // Wait for fast flings to settle before switching ExoPlayer tracks, and immediately
-    // prime the next slide's audio on the standby deck so normal scrolling has zero delay.
+    // prime the next slide's audio on the standby deck so scrolling has zero delay.
     val settledIdx = pagerState.settledPage.coerceIn(0, slides.lastIndex)
-    val settledSong = remember(summary, resolvedGenres, ageProfile, settledIdx, activeArtistIdx, activeGenreIdx, previewOverride) {
+    val settledSong = remember(
+        summary, resolvedGenres, ageProfile, settledIdx,
+        activeArtistIdx, activeSongIdx, activeAlbumIdx, activeGenreIdx, previewOverride,
+    ) {
         previewOverride?.first ?: songAndArtFor(slides[settledIdx]).first
     }
-    val nextSlideSong = remember(summary, resolvedGenres, ageProfile, settledIdx, activeArtistIdx, activeGenreIdx) {
+    val nextSlideSong = remember(
+        summary, resolvedGenres, ageProfile, settledIdx,
+        activeArtistIdx, activeSongIdx, activeAlbumIdx, activeGenreIdx,
+    ) {
         slides.getOrNull(settledIdx + 1)?.let { songAndArtFor(it).first }
     }
 
@@ -257,36 +290,11 @@ fun ReplayStories(
         }
     }
 
-    val coverPalette = rememberArtworkColors(activeArtUrl)
-    val backdropPalette = if (currentSlide is DeckSlide.SummaryPoster) POSTER_MESH_PALETTE else coverPalette
-    val backdropKey = if (currentSlide is DeckSlide.SummaryPoster) {
-        "summary-poster"
-    } else {
-        activeArtUrl ?: currentSlide.toString()
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color(0xFF100E18)),
     ) {
-        MeshGradientBackground(
-            palette = backdropPalette,
-            trackKey = backdropKey,
-            animated = false,
-        )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.42f),
-                        0.45f to Color.Black.copy(alpha = 0.54f),
-                        1.00f to Color.Black.copy(alpha = 0.66f),
-                    ),
-                ),
-        )
-
         VerticalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
@@ -298,15 +306,20 @@ fun ReplayStories(
                 DeckSlide.Welcome -> WelcomeSlide(
                     summary = summary,
                     labels = labels,
-                    palette = coverPalette,
                     isCurrent = isCurrent,
+                    onSelectSong = { song -> previewOverride = song to song.thumbnailUrl },
                     onContinue = {
                         if (slides.size > 1) {
                             scope.launch { pagerState.animateScrollToPage(1) }
                         }
                     },
                 )
-                DeckSlide.ListeningTime -> ListeningTimeSlide(summary, labels)
+                DeckSlide.ListeningTime -> ListeningTimeSlide(
+                    summary = summary,
+                    labels = labels,
+                    isCurrent = isCurrent,
+                    onPreviewSong = { song -> previewOverride = song to song.thumbnailUrl },
+                )
                 DeckSlide.TopArtistsCards -> TopArtistsCardsSlide(
                     summary = summary,
                     labels = labels,
@@ -318,322 +331,307 @@ fun ReplayStories(
                         if (track != null) previewOverride = track to (artist.artworkUrl ?: track.thumbnailUrl)
                     },
                 )
-                is DeckSlide.SongMosaicReveal -> SongMosaicRevealSlide(
+                DeckSlide.SongRevealCarousel -> SongRevealCarouselSlide(
                     summary = summary,
                     labels = labels,
-                    rank = slide.rank,
-                    songIndex = slide.songIndex,
+                    activeIndex = activeSongIdx,
                     isCurrent = isCurrent,
                     replaySeed = replaySeed,
+                    onActiveIndexChange = { activeSongIdx = it },
                     onTapCover = { song -> previewOverride = song to song.thumbnailUrl },
                 )
-                DeckSlide.TopSongsList -> StackedTopListSlide(
-                    eyebrow = labels.eyebrowLabel,
-                    heading = "Your top songs",
-                    rows = remember(summary) { summary.songRows(5) },
-                    onTapRow = { idx ->
-                        summary.songs.getOrNull(idx)?.song?.let { song ->
-                            previewOverride = song to song.thumbnailUrl
-                        }
-                    },
+                DeckSlide.TopSongsList -> TopSongsBillboardSlide(
+                    summary = summary,
+                    labels = labels,
+                    muted = muted,
+                    isCurrent = isCurrent,
+                    onTapSong = { song -> previewOverride = song to song.thumbnailUrl },
                 )
-                is DeckSlide.AlbumVinylReveal -> {
-                    val album = summary.albums.getOrNull(slide.albumIndex)
-                    val albumPalette = rememberArtworkColors(album?.artworkUrl)
-                    AlbumVinylRevealSlide(
-                        summary = summary,
-                        labels = labels,
-                        palette = albumPalette,
-                        rank = slide.rank,
-                        albumIndex = slide.albumIndex,
-                        isCurrent = isCurrent,
-                        replaySeed = replaySeed,
-                        onTapAlbum = {
-                            val track = album?.let { al ->
-                                summary.songs.firstOrNull { it.song.albumName.equals(al.title, ignoreCase = true) }?.song
-                            }
-                            if (track != null) previewOverride = track to (album.artworkUrl ?: track.thumbnailUrl)
-                        },
-                    )
-                }
-                DeckSlide.TopAlbumsList -> StackedTopListSlide(
-                    eyebrow = labels.eyebrowLabel,
-                    heading = "Your top albums",
-                    rows = remember(summary) { summary.albumRows(5) },
-                    onTapRow = { idx ->
-                        val album = summary.albums.getOrNull(idx)
-                        val track = album?.let { al ->
-                            summary.songs.firstOrNull { it.song.albumName.equals(al.title, ignoreCase = true) }?.song
-                        } ?: summary.songs.firstOrNull()?.song
-                        if (track != null) previewOverride = track to (album?.artworkUrl ?: track.thumbnailUrl)
-                    },
+                DeckSlide.AlbumRevealCarousel -> AlbumFlipCarouselSlide(
+                    summary = summary,
+                    labels = labels,
+                    activeIndex = activeAlbumIdx,
+                    isCurrent = isCurrent,
+                    replaySeed = replaySeed,
+                    onActiveIndexChange = { activeAlbumIdx = it },
+                    onPreviewTrack = { song, art -> previewOverride = song to art },
                 )
-                DeckSlide.TopGenres -> TopGenresSlide(
+                DeckSlide.TopAlbumsList -> TopAlbumsCascadeSlide(
+                    summary = summary,
+                    labels = labels,
+                    isCurrent = isCurrent,
+                    onPreviewAlbumTrack = { song, art -> previewOverride = song to art },
+                )
+                DeckSlide.TopGenres -> TopGenresSoundstageSlide(
                     summary = summary,
                     labels = labels,
                     activeGenreIndex = activeGenreIdx,
                     muted = muted,
+                    isCurrent = isCurrent,
                     onSelectGenre = { idx ->
                         activeGenreIdx = idx
                         previewOverride = null
                     },
                 )
-                DeckSlide.ListeningRhythm -> ListeningRhythmSlide(summary, labels)
-                DeckSlide.ListeningAge -> ListeningAgeSlide(summary, labels, ageProfile)
-                DeckSlide.SummaryPoster -> SummaryPosterSlide(summary, labels)
+                DeckSlide.ListeningRhythm -> ListeningRhythmSlide(
+                    summary = summary,
+                    labels = labels,
+                    isCurrent = isCurrent,
+                )
+                DeckSlide.ListeningAge -> ListeningAgeSlide(
+                    summary = summary,
+                    labels = labels,
+                    ageProfile = ageProfile,
+                    isCurrent = isCurrent,
+                    onTapEraSong = { song -> previewOverride = song to song.thumbnailUrl },
+                )
+                DeckSlide.SummaryPoster -> SummaryPosterSlide(
+                    summary = summary,
+                    labels = labels,
+                    onPreviewSong = { song -> previewOverride = song to song.thumbnailUrl },
+                )
             }
         }
 
-        // Floating Top HUD (Back | Now Playing Pill | Mute)
-        Row(
+        // Clean Borderless Top HUD (Zero liquid glass — auto-hides during animations)
+        AnimatedVisibility(
+            visible = !hudHidden,
+            enter = fadeIn(tween(260)) + slideInVertically(tween(300)) { -it / 2 },
+            exit = fadeOut(tween(220)) + slideOutVertically(tween(260)) { -it / 2 },
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .displayCutoutPadding()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .fillMaxWidth(),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .liquidGlassCircle()
-                    .clickable(onClick = onClose),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Close Replay",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            Spacer(Modifier.width(10.dp))
-
             Row(
                 modifier = Modifier
-                    .weight(1f, fill = false)
-                    .height(42.dp)
-                    .liquidGlass(RoundedCornerShape(999.dp))
-                    .clickable { muted = !muted }
-                    .padding(horizontal = 14.dp),
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color(0xFF0A0910).copy(alpha = 0.62f),
+                            0.62f to Color(0xFF0A0910).copy(alpha = 0.18f),
+                            1.0f to Color.Transparent,
+                        ),
+                    )
+                    .displayCutoutPadding()
+                    .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                EqualizerBars(playing = !muted && activeSong != null)
-                Text(
-                    text = buildAnnotatedString {
-                        if (activeSong != null) {
-                            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W600)) {
-                                append(activeSong.title)
-                            }
-                            if (activeSong.artist.isNotBlank()) {
-                                withStyle(SpanStyle(color = Color.White.copy(alpha = 0.68f), fontWeight = FontWeight.W400)) {
-                                    append(" · ")
-                                    append(activeSong.artist)
-                                }
-                            }
-                        } else {
-                            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W600)) {
-                                append("Replay · ${labels.badgeLabel}")
-                            }
-                        }
-                    },
-                    fontFamily = SFProDisplay,
-                    fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Spacer(Modifier.width(10.dp))
-
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .liquidGlassCircle()
-                    .clickable { muted = !muted },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = if (muted) "Unmute" else "Mute",
-                    tint = Color.White,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-        }
-
-        // Right-Edge Vertical Progress Rail
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 6.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(Color(0xFF0A0A0E).copy(alpha = 0.30f))
-                .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
-                .padding(horizontal = 4.dp, vertical = 7.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            slides.indices.forEach { idx ->
-                val active = idx == currentIdx
-                val dotHeight by animateDpAsState(
-                    targetValue = if (active) 22.dp else 7.dp,
-                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                    label = "railDot",
-                )
                 Box(
                     modifier = Modifier
-                        .width(4.dp)
-                        .height(dotHeight)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(if (active) Color.White else Color.White.copy(alpha = 0.32f))
-                        .clickable { scope.launch { pagerState.animateScrollToPage(idx) } },
-                )
-            }
-        }
-
-        // Floating Bottom HUD
-        val isLast = currentIdx == slides.lastIndex
-        val arrowRot by animateFloatAsState(
-            targetValue = if (isLast) 180f else 0f,
-            animationSpec = tween(280),
-            label = "nextArrow",
-        )
-        val isRevealSlide = currentSlide is DeckSlide.SongMosaicReveal || currentSlide is DeckSlide.AlbumVinylReveal
-        val isTopSongsSlide = currentSlide is DeckSlide.TopSongsList && summary.songs.size > 5
-        val shareText = when (currentSlide) {
-            DeckSlide.Welcome -> "Start Replay"
-            DeckSlide.SummaryPoster -> "Share poster"
-            DeckSlide.TopArtistsCards -> "Share artist card"
-            is DeckSlide.SongMosaicReveal -> "Share #${currentSlide.rank} song"
-            is DeckSlide.AlbumVinylReveal -> "Share #${currentSlide.rank} album"
-            DeckSlide.ListeningAge -> "Share listening age"
-            else -> "Share this story"
-        }
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.width(54.dp),
-            ) {
-                Text(
-                    text = if (isLast) "Top" else "Next",
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W600,
-                    fontSize = 10.5.sp,
-                    color = Color.White.copy(alpha = 0.72f),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .liquidGlassCircle()
-                        .clickable {
-                            scope.launch {
-                                val next = if (isLast) 0 else currentIdx + 1
-                                pagerState.animateScrollToPage(next)
-                            }
-                        },
+                        .clickable(onClick = onClose),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ArrowDownward,
-                        contentDescription = if (isLast) "Back to top" else "Next slide",
-                        tint = Color.White,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .graphicsLayer { rotationZ = arrowRot },
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Close Replay",
+                        tint = Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                Spacer(Modifier.width(8.dp))
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { muted = !muted }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    EqualizerBars(playing = !muted && activeSong != null)
+                    Text(
+                        text = buildAnnotatedString {
+                            if (activeSong != null) {
+                                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W600)) {
+                                    append(activeSong.title)
+                                }
+                                if (activeSong.artist.isNotBlank()) {
+                                    withStyle(SpanStyle(color = Color.White.copy(alpha = 0.62f), fontWeight = FontWeight.W400)) {
+                                        append(" · ")
+                                        append(activeSong.artist)
+                                    }
+                                }
+                            } else {
+                                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W600)) {
+                                    append("Replay · ${labels.badgeLabel}")
+                                }
+                            }
+                        },
+                        fontFamily = SFProDisplay,
+                        fontSize = 12.5.sp,
+                        letterSpacing = (-0.1).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Spacer(Modifier.width(8.dp))
+
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable { muted = !muted },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = if (muted) "Unmute" else "Mute",
+                        tint = Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }
+        }
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp)
-                    .height(48.dp)
-                    .shadow(16.dp, RoundedCornerShape(999.dp), clip = false)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.95f))
-                    .clickable {
-                        if (currentSlide is DeckSlide.Welcome && slides.size > 1) {
-                            scope.launch { pagerState.animateScrollToPage(1) }
-                        } else {
-                            ReplayShareSelection.capture(
-                                slide = currentSlide,
-                                artistIndex = activeArtistIdx,
-                                genreIndex = activeGenreIdx,
-                            )
-                            onShare(currentSlide.toStoryPage())
-                        }
-                    },
-                contentAlignment = Alignment.Center,
+        // Fine Right Progress Thread (auto-hides during reveal animations)
+        AnimatedVisibility(
+            visible = !hudHidden,
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(200)),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 6.dp),
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Text(
-                    text = shareText,
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W700,
-                    fontSize = 15.sp,
-                    color = Color(0xFF09090C),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                slides.indices.forEach { idx ->
+                    val active = idx == currentIdx
+                    val dotHeight by animateDpAsState(
+                        targetValue = if (active) 18.dp else 5.dp,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "railDot",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(2.5.dp)
+                            .height(dotHeight)
+                            .clip(CircleShape)
+                            .background(if (active) Color.White else Color.White.copy(alpha = 0.24f))
+                            .clickable { scope.launch { pagerState.animateScrollToPage(idx) } },
+                    )
+                }
             }
+        }
 
-            Box(
-                modifier = Modifier.size(54.dp),
-                contentAlignment = Alignment.BottomCenter,
+        // Crisp Solid Bottom Action Bar (Zero liquid glass — auto-hides during animations)
+        val isRevealSlide = currentSlide is DeckSlide.SongRevealCarousel || currentSlide is DeckSlide.AlbumRevealCarousel
+        val isTopSongsSlide = currentSlide is DeckSlide.TopSongsList && summary.songs.size > 5
+        val primaryLabel = when (currentSlide) {
+            DeckSlide.Welcome -> "Begin"
+            DeckSlide.SummaryPoster -> "Share Poster"
+            else -> "Share"
+        }
+
+        AnimatedVisibility(
+            visible = !hudHidden,
+            enter = fadeIn(tween(260)) + slideInVertically(tween(300)) { it / 2 },
+            exit = fadeOut(tween(220)) + slideOutVertically(tween(260)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.42f to Color(0xFF0A0910).copy(alpha = 0.14f),
+                            1.0f to Color(0xFF0A0910).copy(alpha = 0.62f),
+                        ),
+                    )
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             ) {
+                Row(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .shadow(12.dp, RoundedCornerShape(999.dp), clip = false)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White)
+                        .clickable {
+                            if (currentSlide is DeckSlide.Welcome && slides.size > 1) {
+                                scope.launch { pagerState.animateScrollToPage(1) }
+                            } else {
+                                ReplayShareSelection.capture(
+                                    slide = currentSlide,
+                                    artistIndex = activeArtistIdx,
+                                    songIndex = activeSongIdx,
+                                    albumIndex = activeAlbumIdx,
+                                    genreIndex = activeGenreIdx,
+                                )
+                                onShare(currentSlide.toStoryPage())
+                            }
+                        }
+                        .padding(horizontal = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (currentSlide !is DeckSlide.Welcome) {
+                        Icon(
+                            imageVector = Icons.Rounded.IosShare,
+                            contentDescription = null,
+                            tint = Color(0xFF0B0A10),
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    Text(
+                        text = primaryLabel,
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 13.5.sp,
+                        letterSpacing = (-0.2).sp,
+                        color = Color(0xFF0B0A10),
+                        maxLines = 1,
+                    )
+                }
+
                 ContextSlotVisibility(isRevealSlide) {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .liquidGlassCircle()
+                            .size(40.dp)
+                            .shadow(10.dp, CircleShape, clip = false)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1C1B26))
                             .clickable { replaySeed++ },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Replay animation",
+                            contentDescription = "Replay reveal",
                             tint = Color.White,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
+
                 ContextSlotVisibility(isTopSongsSlide) {
-                    Column(
+                    Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .liquidGlassCircle()
-                            .clickable { showTop20 = true },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+                            .height(40.dp)
+                            .shadow(10.dp, RoundedCornerShape(999.dp), clip = false)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF1C1B26))
+                            .clickable { showTop20 = true }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "TOP",
+                            text = "Top ${summary.songs.size.coerceAtMost(20)}",
                             fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W800,
-                            fontSize = 9.5.sp,
-                            lineHeight = 10.5.sp,
+                            fontWeight = FontWeight.W700,
+                            fontSize = 13.sp,
                             color = Color.White,
-                        )
-                        Text(
-                            text = "${summary.songs.size.coerceAtMost(20)}",
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W800,
-                            fontSize = 11.sp,
-                            lineHeight = 11.sp,
-                            color = Color.White,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -644,8 +642,8 @@ fun ReplayStories(
             ModalBottomSheet(
                 onDismissRequest = { showTop20 = false },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = Color(0xFF16161C),
-                shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+                containerColor = Color(0xFF13121A),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             ) {
                 Top20SongsSheetContent(
                     summary = summary,
@@ -665,8 +663,8 @@ fun ReplayStories(
 private fun ContextSlotVisibility(visible: Boolean, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.82f),
-        exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.82f),
+        enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.84f),
+        exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.84f),
     ) {
         content()
     }
