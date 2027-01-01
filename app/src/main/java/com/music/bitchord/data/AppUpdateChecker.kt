@@ -43,7 +43,7 @@ object AppUpdateChecker {
     private const val CACHE_SUBDIR = "updates"
 
     private const val LATEST_RELEASE_URL =
-        "https://api.github.com/repos/Swayam-source/Zen/releases/latest"
+        "https://api.github.com/repos/pxper_-source/Apple-Moozic/releases/latest"
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -114,11 +114,7 @@ object AppUpdateChecker {
             ?.mapNotNull { asset ->
                 val name = asset["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                                val ours = (
-                    name.startsWith(BuildConfig.UPDATE_APK_PREFIX, ignoreCase = true) ||
-                        name.startsWith("Zen ", ignoreCase = true) ||
-                        name.startsWith("Zen-", ignoreCase = true)
-                    ) &&
+                val ours = name.startsWith(BuildConfig.UPDATE_APK_PREFIX, ignoreCase = true) &&
                     name.endsWith(".apk", ignoreCase = true) &&
                     asset["state"]?.jsonPrimitive?.contentOrNull == "uploaded"
                 if (ours) name.removeSuffix(".apk").removeSuffix(".APK") to url else null
@@ -129,7 +125,6 @@ object AppUpdateChecker {
                 apks.firstOrNull { (name, _) -> name.endsWith("_$abi") }?.second
             }
     }.getOrNull()
-
 
     /**
      * Streams the current update's APK into the app cache, reporting progress
