@@ -62,10 +62,33 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().build()
 
+    /**
+     * Clears disposable app caches once whenever the installed version changes
+     * (including the first launch for users upgrading from older builds like 1.5/1.6),
+     * matching Settings -> Clear cache without touching filesDir or user preferences.
+     */
+    private fun clearStaleCacheOnVersionChange() {
+        runCatching {
+            val prefs = getSharedPreferences("zen_upgrade_meta", android.content.Context.MODE_PRIVATE)
+            val pkgTime = runCatching {
+                packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+            }.getOrDefault(0L)
+            val currentSig = "${BuildConfig.VERSION_CODE}:${BuildConfig.VERSION_NAME}:$pkgTime"
+            if (prefs.getString("last_cache_version", null) == currentSig) return
+            listOfNotNull(cacheDir, externalCacheDir).forEach { dir ->
+                dir.listFiles()?.forEach { child ->
+                    runCatching { child.deleteRecursively() }
+                }
+            }
+            prefs.edit().putString("last_cache_version", currentSig).apply()
+        }
+    }
+
     @OptIn(UnstableApi::class)
     @kotlin.OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
         super.onCreate()
+        clearStaleCacheOnVersionChange()
         // The player is drawn by the shared UI module; this is what it reads
         // underneath — settings, the Canvas decoder, outputs, the party.
         AndroidStreamHooks.installEarly()

@@ -139,6 +139,7 @@ object AppUpdater {
             if (pendingTime in 1 until curTime) {
                 prefs.edit()
                     .putString("installed_tag", prefs.getString("pending_tag", ""))
+                    .putLong("installed_tag_time", curTime)
                     .remove("pending_base_time")
                     .apply()
             }
@@ -160,7 +161,12 @@ object AppUpdater {
             val tag = json.optString("tag_name").trim()
             if (tag.isEmpty()) return@withContext null
 
-            val installedTag = prefs.getString("installed_tag", "").orEmpty()
+            val installedTagTime = prefs.getLong("installed_tag_time", 0L)
+            val installedTag = if (curTime > 0L && installedTagTime == curTime) {
+                prefs.getString("installed_tag", "").orEmpty()
+            } else {
+                ""
+            }
             val normTag = normalizeVersion(tag)
             val normInstalledTag = normalizeVersion(installedTag)
             val normCur = normalizeVersion(BuildConfig.VERSION_NAME)
@@ -208,7 +214,10 @@ object AppUpdater {
                     }
 
                     if (matchesInstalledApk) {
-                        prefs.edit().putString("installed_tag", tag).apply()
+                        prefs.edit()
+                            .putString("installed_tag", tag)
+                            .putLong("installed_tag_time", curTime)
+                            .apply()
                         return@withContext null
                     }
 
