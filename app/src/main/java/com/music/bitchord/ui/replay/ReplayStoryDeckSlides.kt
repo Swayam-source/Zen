@@ -177,6 +177,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
 import androidx.core.graphics.ColorUtils
 import com.music.bitchord.ui.player.rememberArtworkColors
+import androidx.compose.ui.draw.clipToBounds
 
 /** Extra-heavy display cut for oversized Replay hero counters & headlines. */
 internal val ReplayHeavyFont = FontFamily(
@@ -942,7 +943,7 @@ private fun Modifier.twilightBackdrop(
     bloomA: Triple<Offset, Float, Color>,
     bloomB: Triple<Offset, Float, Color>,
     bloomC: Triple<Offset, Float, Color>? = null,
-): Modifier = this.drawBehind {
+): Modifier = this.clipToBounds().drawBehind {
     drawRect(
         brush = Brush.verticalGradient(
             0.0f to topColor,
@@ -2294,7 +2295,7 @@ private fun rememberOledAccent(artworkUrl: String?, rankIndex: Int): OledAccentP
 private fun Modifier.oledVoidBackdrop(
     bloomA: Color,
     bloomB: Color,
-): Modifier = this.drawBehind {
+): Modifier = this.clipToBounds().drawBehind {
     drawRect(color = Color.Black)
     val cA = Offset(size.width * 0.20f, size.height * 0.16f)
     val rA = maxOf(size.width, size.height) * 0.62f
@@ -2937,10 +2938,10 @@ private fun SongPosterPane(
     val displayedLyric = lyricLines.getOrNull(safeLyricIdx)
 
     val kicker = SONG_EDITORIAL_KICKERS[(rank - 1).coerceAtLeast(0) % SONG_EDITORIAL_KICKERS.size]
-    val coverSize = if (forShare) 216.dp else 244.dp
-    val rankTopPad = if (forShare) 52.dp else 60.dp
-    val rankFontSize = if (forShare) 108.sp else 124.sp
-    val rankOffsetY = if (forShare) (-14).dp else (-18).dp
+    val coverSize = if (forShare) 212.dp else 238.dp
+    val rankTopPad = if (forShare) 70.dp else 78.dp
+    val rankFontSize = if (forShare) 104.sp else 120.sp
+    val rankOffsetY = if (forShare) (-10).dp else (-14).dp
     val albumSub = entry.song.albumName?.trim()
         ?.takeIf { it.isNotEmpty() && !it.equals(entry.song.title.trim(), ignoreCase = true) }
 
@@ -2956,7 +2957,7 @@ private fun SongPosterPane(
             fontSize = if (forShare) 20.sp else 22.sp,
         )
 
-        Spacer(Modifier.height(if (forShare) 10.dp else 14.dp))
+        Spacer(Modifier.height(if (forShare) 14.dp else 18.dp))
 
         Box(
             modifier = Modifier
@@ -3820,7 +3821,7 @@ private fun AlbumFlipPane(
         albumSongs.firstOrNull { !it.song.thumbnailUrl.isNullOrBlank() }?.song?.thumbnailUrl
     }
     val kicker = ALBUM_EDITORIAL_KICKERS[(rank - 1).coerceAtLeast(0) % ALBUM_EDITORIAL_KICKERS.size]
-    val coverSize = 244.dp
+    val coverSize = 238.dp
 
     Column(
         modifier = Modifier
@@ -3834,7 +3835,7 @@ private fun AlbumFlipPane(
             fontSize = 22.sp,
         )
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(18.dp))
 
         Box(
             modifier = Modifier
@@ -3859,16 +3860,16 @@ private fun AlbumFlipPane(
             HeroGradientRankText(
                 rank = rank,
                 accent = palette.accent,
-                fontSize = 124.sp,
+                fontSize = 120.sp,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .offset(y = (-18).dp),
+                    .offset(y = (-14).dp),
             )
 
             val shape = RoundedCornerShape(24.dp)
             Box(
                 modifier = Modifier
-                    .padding(top = 60.dp)
+                    .padding(top = 78.dp)
                     .size(coverSize)
                     .graphicsLayer {
                         val turnDip = 1f - 0.055f * sin(flipDeg * (PI / 180.0)).toFloat().coerceAtLeast(0f)
@@ -4482,28 +4483,36 @@ internal fun TopGenresSoundstageSlide(
             ?: summary.songs.getOrNull(safeIdx)?.song
             ?: summary.songs.firstOrNull()?.song
 
-        // Strictly collect artworks ONLY from songs & artists belonging to THIS genre — never pull unrelated genres!
-        val matchingArtistKeys = matchingArtists
-            .map { (ListeningStats.primaryArtist(it.title) ?: it.title).trim().lowercase(Locale.ROOT) }
-            .toSet()
-        val matchingSongArts = summary.songs.mapNotNull { ranked ->
-            val lead = (ListeningStats.primaryArtist(ranked.song.artist) ?: ranked.song.artist)
-                .trim().lowercase(Locale.ROOT)
-            if (lead in matchingArtistKeys) ranked.song.thumbnailUrl?.takeIf { it.isNotBlank() } else null
-        }.distinct()
-        val matchingArtistArts = matchingArtists.mapNotNull { it.artworkUrl?.takeIf { u -> u.isNotBlank() } }.distinct()
-        val strictlyThisGenreArts = (matchingSongArts + matchingArtistArts).distinct()
+        // Strictly collect AT MOST ONE album/artwork per distinct artist in this genre!
+        val perArtistCovers = buildList<Pair<String, String>> {
+            val seenArtistKeys = HashSet<String>()
+            val seenUrls = HashSet<String>()
+            for (artist in matchingArtists) {
+                if (size >= 2) break
+                val key = (ListeningStats.primaryArtist(artist.title) ?: artist.title)
+                    .trim().lowercase(Locale.ROOT)
+                if (key.isEmpty() || !seenArtistKeys.add(key)) continue
+                val topTrack = artist.browseId?.let { bid ->
+                    summary.songs.firstOrNull { it.song.artistId == bid }?.song
+                } ?: ReplayYear.topSongBy(summary.songs, artist.title, emptySet())
+                val artUrl = topTrack?.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: artist.artworkUrl?.trim()?.takeIf { it.isNotEmpty() }
+                if (artUrl != null && seenUrls.add(artUrl)) {
+                    add(artUrl to (topTrack?.title ?: artist.title))
+                }
+            }
+        }
 
-        val frontArt = strictlyThisGenreArts.getOrNull(0)
-            ?: activeGenre.artworkUrl?.takeIf { it.isNotBlank() }
-            ?: sigSong?.thumbnailUrl
-        val backArt = strictlyThisGenreArts.getOrNull(1)?.takeIf { it != frontArt }
+        val frontPair = perArtistCovers.getOrNull(0)
+            ?: (activeGenre.artworkUrl?.takeIf { it.isNotBlank() } ?: sigSong?.thumbnailUrl)
+                ?.let { it to (sigSong?.title ?: activeGenre.title) }
+        val backPair = perArtistCovers.getOrNull(1)?.takeIf { it.first != frontPair?.first }
         val countLabel = when (matchingArtists.size) {
             0 -> "Top rotation"
             1 -> "1 artist"
             else -> "${matchingArtists.size} artists"
         }
-        Triple(artistNames.joinToString(", "), frontArt to backArt, (sigSong?.title ?: activeGenre.title) to countLabel)
+        Triple(artistNames.joinToString(", "), frontPair to backPair, (sigSong?.title ?: activeGenre.title) to countLabel)
     }
 
     val style = GENRE_STYLES[safeIdx % GENRE_STYLES.size]
@@ -4549,7 +4558,7 @@ internal fun TopGenresSoundstageSlide(
                 .padding(
                     start = 24.dp,
                     end = 24.dp,
-                    top = if (forShare) 74.dp else 60.dp,
+                    top = if (forShare) 74.dp else 86.dp,
                     bottom = if (forShare) 36.dp else 82.dp,
                 ),
             verticalArrangement = Arrangement.SpaceBetween,
@@ -4613,27 +4622,34 @@ internal fun TopGenresSoundstageSlide(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = buildAnnotatedString {
-                                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
-                                    append(formatMinsOnly(activeGenre.ms))
-                                }
-                                if (genreDetails.first.isNotBlank()) {
-                                    append(" · ")
-                                    append(genreDetails.first)
-                                }
-                            },
+                            text = formatMinsOnly(activeGenre.ms),
                             fontFamily = SFProDisplay,
-                            fontSize = 12.5.sp,
-                            color = Color.White.copy(alpha = 0.58f),
+                            fontWeight = FontWeight.W700,
+                            fontSize = 13.sp,
+                            color = Color.White,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
+                        if (genreDetails.first.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = genreDetails.first,
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W500,
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.sp,
+                                color = Color.White.copy(alpha = 0.64f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
 
                     Spacer(Modifier.width(12.dp))
 
-                    val backArt = genreDetails.second.second
-                    val frontArt = genreDetails.second.first
+                    val backPair = genreDetails.second.second
+                    val frontPair = genreDetails.second.first
+                    val backArt = backPair?.first
+                    val frontArt = frontPair?.first
                     val hasDuo = backArt != null
                     Box(modifier = Modifier.size(width = if (hasDuo) 94.dp else 76.dp, height = 80.dp)) {
                         if (hasDuo) {
@@ -4641,13 +4657,19 @@ internal fun TopGenresSoundstageSlide(
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
                                     .offset(x = 2.dp, y = (-6).dp)
-                                    .graphicsLayer { rotationZ = -10f; alpha = 0.80f }
+                                    .graphicsLayer { rotationZ = -10f; alpha = 0.86f }
                                     .size(58.dp)
                                     .shadow(12.dp, RoundedCornerShape(12.dp), clip = false)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
+                                    .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(12.dp)),
                             ) {
-                                Cover(backArt, activeGenre.title, 58.dp, RoundedCornerShape(12.dp), ROW_ART_PX)
+                                Cover(
+                                    url = backArt,
+                                    fallbackText = backPair?.second ?: activeGenre.title,
+                                    size = 58.dp,
+                                    shape = RoundedCornerShape(12.dp),
+                                    px = ROW_ART_PX,
+                                )
                             }
                         }
                         Box(
@@ -4658,9 +4680,15 @@ internal fun TopGenresSoundstageSlide(
                                 .size(if (hasDuo) 70.dp else 74.dp)
                                 .shadow(14.dp, RoundedCornerShape(13.dp), clip = false)
                                 .clip(RoundedCornerShape(13.dp))
-                                .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(13.dp)),
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(13.dp)),
                         ) {
-                            Cover(frontArt, activeGenre.title, if (hasDuo) 70.dp else 74.dp, RoundedCornerShape(13.dp), CARD_ART_PX)
+                            Cover(
+                                url = frontArt,
+                                fallbackText = frontPair?.second ?: activeGenre.title,
+                                size = if (hasDuo) 70.dp else 74.dp,
+                                shape = RoundedCornerShape(13.dp),
+                                px = CARD_ART_PX,
+                            )
                         }
                     }
                 }
@@ -5341,11 +5369,11 @@ internal fun ListeningAgeSlide(
         modifier = Modifier
             .fillMaxSize()
             .twilightBackdrop(
-                topColor = Color(0xFF2B140B),
-                midColor = Color(0xFF1B0C0C),
-                bottomColor = Color(0xFF110707),
-                bloomA = Triple(Offset(0.18f, 0.14f), 0.72f, Color(0xFFC46A2A).copy(alpha = 0.56f)),
-                bloomB = Triple(Offset(0.86f, 0.70f), 0.68f, Color(0xFF9A2A34).copy(alpha = 0.48f)),
+                topColor = Color(0xFF261109),
+                midColor = Color(0xFF160A0A),
+                bottomColor = Color(0xFF0A0506),
+                bloomA = Triple(Offset(0.18f, 0.14f), 0.68f, Color(0xFFC46A2A).copy(alpha = 0.50f)),
+                bloomB = Triple(Offset(0.86f, 0.68f), 0.58f, Color(0xFF9A2A34).copy(alpha = 0.36f)),
             ),
     ) {
         Column(
@@ -5355,7 +5383,7 @@ internal fun ListeningAgeSlide(
                 .padding(
                     start = 24.dp,
                     end = 24.dp,
-                    top = if (forShare) 74.dp else 60.dp,
+                    top = if (forShare) 74.dp else 86.dp,
                     bottom = if (forShare) 36.dp else 82.dp,
                 ),
             verticalArrangement = Arrangement.SpaceBetween,
@@ -5504,7 +5532,7 @@ internal fun ListeningAgeSlide(
                                 },
                                 fontFamily = SFProDisplay,
                                 fontSize = 12.sp,
-                                color = Color(0xFFFFE0B8).copy(alpha = 0.80f),
+                                color = Color(0xFFFFE6C4).copy(alpha = 0.90f),
                             )
                         }
                         Text(

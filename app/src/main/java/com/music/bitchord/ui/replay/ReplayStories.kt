@@ -118,6 +118,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
+import androidx.compose.ui.draw.clipToBounds
 
 /**
  * Silent background prefetcher that resolves and caches the opening ~1.5 MB of each
@@ -757,6 +758,7 @@ fun ReplayStories(
             val slide = slides[pageIdx]
             val isCurrent = pageIdx == pagerState.currentPage
             val isOffscreen = pageIdx != pagerState.currentPage && pageIdx != pagerState.settledPage
+            Box(Modifier.fillMaxSize().clipToBounds()) {
             when (slide) {
                 DeckSlide.Welcome -> WelcomeSlide(
                     summary = summary,
@@ -874,6 +876,7 @@ fun ReplayStories(
                     labels = labels,
                     onPreviewSong = { song -> previewOverride = song to song.thumbnailUrl },
                 )
+            }
             }
         }
 
