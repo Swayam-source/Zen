@@ -751,15 +751,30 @@ internal class Fonts(context: Context) {
         runCatching { ResourcesCompat.getFont(context, id) }.getOrNull()
 }
 
-internal suspend fun loadBitmap(context: Context, url: String): Bitmap? = runCatching {
-    val request = ImageRequest.Builder(context)
-        .data(url.artworkAt(CARD_ART_PX))
-        // Palette needs pixel access, and a hardware bitmap cannot be drawn
-        // into a software canvas at all — which is the whole of this file.
-        .allowHardware(false)
-        .build()
-    (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap()
-}.getOrNull()
+internal suspend fun loadBitmap(context: Context, url: String): Bitmap? {
+    val urls = buildList {
+        val resized = url.artworkAt(CARD_ART_PX)
+        add(resized)
+        if (url !in this) add(url)
+        ReplayYtArtFallback.ytUrlsFor(url, "").forEach { yt ->
+            if (yt !in this) add(yt)
+        }
+    }
+    val loader = SingletonImageLoader.get(context)
+    for (candidate in urls) {
+        val bmp = runCatching {
+            val request = ImageRequest.Builder(context)
+                .data(candidate)
+                // Palette needs pixel access, and a hardware bitmap cannot be drawn
+                // into a software canvas at all — which is the whole of this file.
+                .allowHardware(false)
+                .build()
+            (loader.execute(request) as? SuccessResult)?.image?.toBitmap()
+        }.getOrNull()
+        if (bmp != null) return bmp
+    }
+    return null
+}
 
 /** 9:16, the shape the story cards are held to — see `StoryFrame`. */
 private const val POSTER_W = 1080

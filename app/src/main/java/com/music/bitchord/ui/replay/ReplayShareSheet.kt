@@ -93,6 +93,7 @@ fun ReplayShareSheet(
     val layer = rememberGraphicsLayer()
 
     val selection = remember(summary, page) {
+        ReplayYtArtFallback.register(summary)
         if (page == null) ReplayShareSelection.clear()
         resolveShareSlide(summary, page)
     }

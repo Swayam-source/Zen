@@ -500,6 +500,7 @@ fun ReplayStories(
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
+    remember(summary) { ReplayYtArtFallback.register(summary) }
     val localizedLabel = remember(summary) { summary.localizedLabel(context) }
     val labels = remember(summary, localizedLabel) { periodLabelsFor(summary, localizedLabel) }
     val slides = remember(summary) { buildDeckSlides(summary) }
@@ -1205,6 +1206,66 @@ internal fun Segment(fraction: Float, modifier: Modifier = Modifier) {
     }
 }
 
+internal object ReplayYtArtFallback {
+    private val byUrl = ConcurrentHashMap<String, String>()
+    private val byTitle = ConcurrentHashMap<String, String>()
+    private val ytIdInUrl = Regex("/(?:vi|vi_webp)/([A-Za-z0-9_-]{11})/")
+
+    fun register(summary: ReplaySummary) {
+        summary.songs.forEach { ranked ->
+            val id = ranked.song.videoId.trim()
+            if (!BestParts.isYouTubeId(id)) return@forEach
+            ranked.song.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { byUrl[it] = id }
+            ranked.song.title.trim().lowercase(java.util.Locale.ROOT)
+                .takeIf { it.isNotEmpty() }?.let { byTitle.putIfAbsent(it, id) }
+        }
+        summary.albums.forEach { album ->
+            val track = summary.songs.firstOrNull {
+                it.song.albumName.equals(album.title, ignoreCase = true) &&
+                    BestParts.isYouTubeId(it.song.videoId)
+            }?.song ?: album.subtitle?.let { artist ->
+                summary.songs.firstOrNull {
+                    it.song.artist.contains(artist, ignoreCase = true) &&
+                        BestParts.isYouTubeId(it.song.videoId)
+                }?.song
+            }
+            val id = track?.videoId?.trim()?.takeIf { BestParts.isYouTubeId(it) } ?: return@forEach
+            album.artworkUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { byUrl.putIfAbsent(it, id) }
+            album.title.trim().lowercase(java.util.Locale.ROOT)
+                .takeIf { it.isNotEmpty() }?.let { byTitle.putIfAbsent(it, id) }
+        }
+        summary.artists.forEach { artist ->
+            val track = artist.browseId?.let { bid ->
+                summary.songs.firstOrNull {
+                    it.song.artistId == bid && BestParts.isYouTubeId(it.song.videoId)
+                }?.song
+            } ?: ReplayYear.topSongBy(summary.songs, artist.title, emptySet())
+            val id = track?.videoId?.trim()?.takeIf { BestParts.isYouTubeId(it) } ?: return@forEach
+            artist.artworkUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { byUrl.putIfAbsent(it, id) }
+            artist.title.trim().lowercase(java.util.Locale.ROOT)
+                .takeIf { it.isNotEmpty() }?.let { byTitle.putIfAbsent(it, id) }
+        }
+    }
+
+    fun ytUrlsFor(url: String?, fallbackText: String, fallbackUrl: String? = null): List<String> {
+        val u1 = url?.trim()?.takeIf { it.isNotEmpty() }
+        val u2 = fallbackUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val titleKey = fallbackText.trim().lowercase(java.util.Locale.ROOT).takeIf { it.isNotEmpty() }
+        val id = u1?.let { byUrl[it] }
+            ?: u2?.let { byUrl[it] }
+            ?: titleKey?.let { byTitle[it] }
+            ?: u1?.let { ytIdInUrl.find(it)?.groupValues?.get(1) }
+            ?: u2?.let { ytIdInUrl.find(it)?.groupValues?.get(1) }
+            ?: return emptyList()
+        return listOf(
+            "https://i.ytimg.com/vi/$id/maxresdefault.jpg",
+            "https://i.ytimg.com/vi/$id/hq720.jpg",
+            "https://i.ytimg.com/vi/$id/mqdefault.jpg",
+            "https://i.ytimg.com/vi/$id/hqdefault.jpg",
+        )
+    }
+}
+
 @Composable
 internal fun Cover(
     url: String?,
@@ -1220,7 +1281,7 @@ internal fun Cover(
         .size(size)
         .let { if (elevated) it.shadow(18.dp, shape, clip = false) else it }
         .clip(shape)
-    val candidates = remember(url, fallbackUrl, px) {
+    val candidates = remember(url, fallbackUrl, fallbackText, px) {
         buildList {
             val primary = url?.trim()?.takeIf { it.isNotEmpty() }
             if (primary != null) {
@@ -1233,6 +1294,9 @@ internal fun Cover(
                 val resized = secondary.artworkAt(px)
                 if (resized !in this) add(resized)
                 if (secondary !in this) add(secondary)
+            }
+            ReplayYtArtFallback.ytUrlsFor(primary, fallbackText, secondary).forEach { yt ->
+                if (yt !in this) add(yt)
             }
         }
     }

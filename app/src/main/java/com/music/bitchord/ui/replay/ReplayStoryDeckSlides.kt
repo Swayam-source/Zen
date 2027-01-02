@@ -167,6 +167,16 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.TextStyle
+import androidx.core.graphics.ColorUtils
+import com.music.bitchord.ui.player.rememberArtworkColors
 
 /** Extra-heavy display cut for oversized Replay hero counters & headlines. */
 internal val ReplayHeavyFont = FontFamily(
@@ -2167,6 +2177,362 @@ private val SONG_THEMES = listOf(
     SongTheme(Color(0xFF2E0810), Color(0xFF19060B), Color(0xFF0F0407), Color(0xFFA8162A).copy(alpha = 0.56f), Color(0xFFF4A8B2)),
 )
 
+// ── Unified OLED Void + Halo Visual System ──────────────────────────────────
+
+private data class OledAccentPalette(
+    val accent: Color,
+    val halo: Color,
+    val bloomA: Color,
+    val bloomB: Color,
+)
+
+private val OLED_RESCUE_PALETTES = listOf(
+    OledAccentPalette(
+        accent = Color(0xFFFF4F7E),
+        halo = Color(0xFFEB386C),
+        bloomA = Color(0xFFD22056),
+        bloomB = Color(0xFFFF7654),
+    ),
+    OledAccentPalette(
+        accent = Color(0xFF53B8FF),
+        halo = Color(0xFF3486FF),
+        bloomA = Color(0xFF266CFF),
+        bloomB = Color(0xFF38D6F8),
+    ),
+    OledAccentPalette(
+        accent = Color(0xFFC47BFF),
+        halo = Color(0xFFA448FF),
+        bloomA = Color(0xFF9438FF),
+        bloomB = Color(0xFFEC48A8),
+    ),
+    OledAccentPalette(
+        accent = Color(0xFFF2BE72),
+        halo = Color(0xFFE09E4E),
+        bloomA = Color(0xFFDA984A),
+        bloomB = Color(0xFFA85C3E),
+    ),
+    OledAccentPalette(
+        accent = Color(0xFFFF62C2),
+        halo = Color(0xFFF548B8),
+        bloomA = Color(0xFFF438AE),
+        bloomB = Color(0xFF684CFF),
+    ),
+)
+
+private val SONG_EDITORIAL_KICKERS = listOf(
+    "Your " to "anthem.",
+    "On " to "heavy rotation.",
+    "Always " to "on repeat.",
+)
+
+private val ALBUM_EDITORIAL_KICKERS = listOf(
+    "Your " to "go-to record.",
+    "On " to "heavy rotation.",
+    "Late-night " to "soundtrack.",
+)
+
+/**
+ * Extracts a vivid OLED-tuned accent from [artworkUrl] and automatically triggers
+ * Monochrome Rescue when the cover is black/white/desaturated.
+ */
+@Composable
+private fun rememberOledAccent(artworkUrl: String?, rankIndex: Int): OledAccentPalette {
+    val cleanUrl = artworkUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val mesh = rememberArtworkColors(cleanUrl)
+    val rescue = OLED_RESCUE_PALETTES[rankIndex.coerceAtLeast(0) % OLED_RESCUE_PALETTES.size]
+    return remember(cleanUrl, mesh, rescue) {
+        if (cleanUrl == null) return@remember rescue
+        val hsl = FloatArray(3)
+        var bestColor: Color? = null
+        var bestSat = 0f
+        var secondColor: Color? = null
+        for (c in mesh.colors) {
+            ColorUtils.colorToHSL(c.toArgb(), hsl)
+            val sat = hsl[1]
+            val lum = hsl[2]
+            if (sat >= 0.28f && lum in 0.14f..0.86f) {
+                if (sat > bestSat) {
+                    if (bestColor != null) secondColor = bestColor
+                    bestSat = sat
+                    bestColor = c
+                } else if (secondColor == null) {
+                    secondColor = c
+                }
+            }
+        }
+        val lead = bestColor ?: return@remember rescue
+        val accentHsl = FloatArray(3)
+        ColorUtils.colorToHSL(lead.toArgb(), accentHsl)
+        accentHsl[1] = (accentHsl[1] * 1.18f).coerceIn(0.64f, 0.96f)
+        accentHsl[2] = accentHsl[2].coerceIn(0.58f, 0.72f)
+        val accent = Color(ColorUtils.HSLToColor(accentHsl))
+
+        val haloHsl = accentHsl.copyOf()
+        haloHsl[2] = 0.54f
+        val halo = Color(ColorUtils.HSLToColor(haloHsl))
+
+        val bloomAHsl = accentHsl.copyOf()
+        bloomAHsl[2] = 0.44f
+        val bloomA = Color(ColorUtils.HSLToColor(bloomAHsl))
+
+        val bloomB = if (secondColor != null) {
+            val bHsl = FloatArray(3)
+            ColorUtils.colorToHSL(secondColor.toArgb(), bHsl)
+            bHsl[1] = bHsl[1].coerceIn(0.55f, 0.90f)
+            bHsl[2] = 0.42f
+            Color(ColorUtils.HSLToColor(bHsl))
+        } else {
+            val bHsl = accentHsl.copyOf()
+            bHsl[0] = (bHsl[0] + 34f) % 360f
+            bHsl[2] = 0.42f
+            Color(ColorUtils.HSLToColor(bHsl))
+        }
+        OledAccentPalette(accent = accent, halo = halo, bloomA = bloomA, bloomB = bloomB)
+    }
+}
+
+private fun Modifier.oledVoidBackdrop(
+    bloomA: Color,
+    bloomB: Color,
+): Modifier = this.drawBehind {
+    drawRect(color = Color.Black)
+    val cA = Offset(size.width * 0.20f, size.height * 0.16f)
+    val rA = maxOf(size.width, size.height) * 0.62f
+    drawCircle(
+        brush = Brush.radialGradient(
+            0.0f to bloomA.copy(alpha = 0.24f),
+            0.55f to bloomA.copy(alpha = 0.08f),
+            1.0f to Color.Transparent,
+            center = cA,
+            radius = rA,
+        ),
+        radius = rA,
+        center = cA,
+    )
+    val cB = Offset(size.width * 0.84f, size.height * 0.82f)
+    val rB = maxOf(size.width, size.height) * 0.58f
+    drawCircle(
+        brush = Brush.radialGradient(
+            0.0f to bloomB.copy(alpha = 0.16f),
+            0.55f to bloomB.copy(alpha = 0.05f),
+            1.0f to Color.Transparent,
+            center = cB,
+            radius = rB,
+        ),
+        radius = rB,
+        center = cB,
+    )
+}
+
+private fun formatReplaySharePercent(ms: Long, totalMs: Long): String {
+    val pct = (ms.toDouble() / totalMs.coerceAtLeast(1L).toDouble()) * 100.0
+    return String.format(Locale.US, "%.1f%%", pct.coerceIn(0.0, 100.0))
+}
+
+@Composable
+private fun OledEditorialKicker(
+    mutedPrefix: String,
+    boldMain: String,
+    fontSize: androidx.compose.ui.unit.TextUnit = 22.sp,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = buildAnnotatedString {
+            withStyle(SpanStyle(color = Color.White.copy(alpha = 0.52f), fontWeight = FontWeight.W800)) {
+                append(mutedPrefix)
+            }
+            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W900)) {
+                append(boldMain)
+            }
+        },
+        fontFamily = SFProDisplay,
+        fontSize = fontSize,
+        lineHeight = fontSize * 1.12f,
+        letterSpacing = (-0.65).sp,
+        textAlign = TextAlign.Center,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Stroke-free gradient numeral (#01-#08) so Android variable fonts never draw
+ * internal seam lines across overlapping glyph bars.
+ */
+@Composable
+private fun HeroGradientRankText(
+    rank: Int,
+    accent: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    val label = "#%02d".format(Locale.US, rank)
+    val brush = remember(accent) {
+        Brush.verticalGradient(
+            0.00f to Color.White.copy(alpha = 0.98f),
+            0.42f to Color.White.copy(alpha = 0.84f),
+            0.82f to accent,
+            1.00f to accent.copy(alpha = 0.14f),
+        )
+    }
+    Text(
+        text = label,
+        style = TextStyle(
+            brush = brush,
+            fontFamily = ReplayHeavyFont,
+            fontWeight = FontWeight.W900,
+            fontSize = fontSize,
+            lineHeight = fontSize * 0.88f,
+            letterSpacing = (-6).sp,
+            textAlign = TextAlign.Center,
+        ),
+        maxLines = 1,
+        softWrap = false,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun BorderlessThreeStatRow(
+    plays: Int,
+    ms: Long,
+    totalMs: Long,
+    accent: Color,
+    valueSize: androidx.compose.ui.unit.TextUnit = 19.sp,
+    labelSize: androidx.compose.ui.unit.TextUnit = 9.sp,
+    modifier: Modifier = Modifier,
+) {
+    val shareText = remember(ms, totalMs) { formatReplaySharePercent(ms, totalMs) }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OledStatCell(
+            value = grouped(plays.toLong()),
+            label = "PLAYS",
+            valueColor = Color.White,
+            valueSize = valueSize,
+            labelSize = labelSize,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            Modifier
+                .width(1.dp)
+                .height(26.dp)
+                .background(Color.White.copy(alpha = 0.14f)),
+        )
+        OledStatCell(
+            value = minsNumberOnly(ms),
+            label = "MINS",
+            valueColor = Color.White,
+            valueSize = valueSize,
+            labelSize = labelSize,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            Modifier
+                .width(1.dp)
+                .height(26.dp)
+                .background(Color.White.copy(alpha = 0.14f)),
+        )
+        OledStatCell(
+            value = shareText,
+            label = "OF REPLAY",
+            valueColor = accent,
+            valueSize = valueSize,
+            labelSize = labelSize,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun OledStatCell(
+    value: String,
+    label: String,
+    valueColor: Color,
+    valueSize: androidx.compose.ui.unit.TextUnit,
+    labelSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = value,
+            fontFamily = ReplayHeavyFont,
+            fontWeight = FontWeight.W900,
+            fontSize = valueSize,
+            letterSpacing = (-0.5).sp,
+            color = valueColor,
+            maxLines = 1,
+        )
+        Text(
+            text = label,
+            fontFamily = SFProDisplay,
+            fontWeight = FontWeight.W700,
+            fontSize = labelSize,
+            letterSpacing = 1.0.sp,
+            color = Color.White.copy(alpha = 0.46f),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ShareCardTopHeader(
+    periodLabel: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accent),
+            )
+            Text(
+                text = "REPLAY · ${periodLabel.uppercase(Locale.ROOT)}",
+                fontFamily = SFProDisplay,
+                fontWeight = FontWeight.W800,
+                fontSize = 11.sp,
+                letterSpacing = 1.1.sp,
+                color = Color.White.copy(alpha = 0.70f),
+                maxLines = 1,
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_logo),
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(width = 18.dp, height = 12.dp),
+            )
+            Text(
+                text = "zen",
+                fontFamily = SFProDisplay,
+                fontWeight = FontWeight.W800,
+                fontSize = 17.sp,
+                letterSpacing = (-0.5).sp,
+                color = Color.White,
+            )
+        }
+    }
+}
+
 @Composable
 internal fun SongRevealCarouselSlide(
     summary: ReplaySummary,
@@ -2206,11 +2572,22 @@ internal fun SongRevealCarouselSlide(
     }
 
     val safeIdx = (if (staticSettled) activeIndex else pagerState.currentPage).coerceIn(0, top3.lastIndex)
-    val theme = SONG_THEMES[safeIdx % SONG_THEMES.size]
-    val animTop by animateColorAsState(theme.topBg, tween(420), label = "songTop")
-    val animMid by animateColorAsState(theme.midBg, tween(420), label = "songMid")
-    val animBot by animateColorAsState(theme.botBg, tween(420), label = "songBot")
-    val animBloom by animateColorAsState(theme.bloom, tween(420), label = "songBloom")
+    val activePalette = rememberOledAccent(top3[safeIdx].song.thumbnailUrl, safeIdx)
+    val animAccent by animateColorAsState(
+        targetValue = activePalette.accent,
+        animationSpec = tween(480, easing = FastOutSlowInEasing),
+        label = "songOledAccent",
+    )
+    val animBloomA by animateColorAsState(
+        targetValue = activePalette.bloomA,
+        animationSpec = tween(520, easing = FastOutSlowInEasing),
+        label = "songOledBA",
+    )
+    val animBloomB by animateColorAsState(
+        targetValue = activePalette.bloomB,
+        animationSpec = tween(520, easing = FastOutSlowInEasing),
+        label = "songOledBB",
+    )
 
     val mosaicArtUrls = remember(summary) {
         val pool = summary.songs.take(10).mapNotNull { it.song.thumbnailUrl }.distinct()
@@ -2222,23 +2599,18 @@ internal fun SongRevealCarouselSlide(
         }
     }
 
-    // Coarse visibility + Animatable alpha/scale that snap INSTANTLY to 0f on reset so
-    // the song poster can NEVER flash for a frame before the mosaic animation starts!
     var showMosaic by remember(staticSettled) { mutableStateOf(!staticSettled) }
     var fgRevealed by remember(staticSettled) { mutableStateOf(staticSettled) }
     var runId by remember(staticSettled) { mutableIntStateOf(0) }
     val fgAlpha = remember(staticSettled) { Animatable(if (staticSettled) 1f else 0f) }
-    val fgScale = remember(staticSettled) { Animatable(if (staticSettled) 1f else 0.90f) }
+    val fgScale = remember(staticSettled) { Animatable(if (staticSettled) 1f else 0.92f) }
 
-    // Arm mosaic cleanly when offscreen (isCurrent == false) or when entering / replaying.
-    // Because isCurrent tracks vertical page identity ONLY, horizontal left/right swipes
-    // across #1/#2/#3 NEVER reset or re-trigger the mosaic!
     LaunchedEffect(isOffscreen, staticSettled) {
         if (!staticSettled && isOffscreen) {
             showMosaic = true
             fgRevealed = false
             fgAlpha.snapTo(0f)
-            fgScale.snapTo(0.90f)
+            fgScale.snapTo(0.92f)
         }
     }
     LaunchedEffect(isCurrent, replaySeed, staticSettled) {
@@ -2249,35 +2621,27 @@ internal fun SongRevealCarouselSlide(
             fgScale.snapTo(1f)
         } else if (isCurrent) {
             fgAlpha.snapTo(0f)
-            fgScale.snapTo(0.90f)
+            fgScale.snapTo(0.92f)
             fgRevealed = false
             showMosaic = true
             runId++
         }
     }
-
     LaunchedEffect(fgRevealed, staticSettled) {
         if (staticSettled) {
             fgAlpha.snapTo(1f)
             fgScale.snapTo(1f)
         } else if (fgRevealed) {
-            launch { fgAlpha.animateTo(1f, tween(480, easing = FastOutSlowInEasing)) }
-            launch { fgScale.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.82f)) }
+            launch { fgAlpha.animateTo(1f, tween(460, easing = FastOutSlowInEasing)) }
+            launch { fgScale.animateTo(1f, spring(dampingRatio = 0.80f, stiffness = 260f)) }
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .twilightBackdrop(
-                topColor = animTop,
-                midColor = animMid,
-                bottomColor = animBot,
-                bloomA = Triple(Offset(0.50f, 0.36f), 0.72f, animBloom),
-                bloomB = Triple(Offset(0.50f, 0.85f), 0.45f, Color.Transparent),
-            ),
+            .oledVoidBackdrop(bloomA = animBloomA, bloomB = animBloomB),
     ) {
-        // Isolated 120 FPS single-Canvas overlay — never triggers parent recomposition!
         if (showMosaic && !staticSettled) {
             SongMosaicRevealLayer(
                 active = isCurrent,
@@ -2290,14 +2654,13 @@ internal fun SongRevealCarouselSlide(
             )
         }
 
-        // Foreground poster carousel
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (staticSettled) Modifier else Modifier.displayCutoutPadding())
                 .padding(
-                    top = if (staticSettled) 76.dp else 64.dp,
-                    bottom = if (staticSettled) 36.dp else 82.dp,
+                    top = if (staticSettled) 28.dp else 62.dp,
+                    bottom = if (staticSettled) 26.dp else 82.dp,
                 )
                 .graphicsLayer {
                     alpha = fgAlpha.value
@@ -2317,21 +2680,33 @@ internal fun SongRevealCarouselSlide(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(theme.dot))
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(animAccent),
+                    )
                     Text(
-                        text = "My #${safeIdx + 1} Song · ${labels.badgeLabel}",
+                        text = labels.badgeLabel.uppercase(Locale.ROOT),
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W700,
-                        fontSize = 13.5.sp,
-                        letterSpacing = (-0.1).sp,
-                        color = Color.White.copy(alpha = 0.86f),
+                        fontSize = 12.sp,
+                        letterSpacing = 0.7.sp,
+                        color = Color.White.copy(alpha = 0.68f),
                     )
                 }
                 if (!staticSettled && top3.size > 1) {
                     RankSwitcherRow(
                         count = top3.size,
                         activeIndex = safeIdx,
-                        onSelect = { target -> scope.launch { pagerState.animateScrollToPage(target) } },
+                        onSelect = { target ->
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    page = target,
+                                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 320f),
+                                )
+                            }
+                        },
                     )
                 }
             }
@@ -2345,7 +2720,9 @@ internal fun SongRevealCarouselSlide(
                 ) {
                     SongPosterPane(
                         entry = top3[safeIdx],
-                        auraColor = theme.bloom,
+                        rank = safeIdx + 1,
+                        totalMs = summary.totalMs,
+                        palette = activePalette,
                         forShare = true,
                         onTapCover = {},
                     )
@@ -2357,14 +2734,25 @@ internal fun SongRevealCarouselSlide(
                         .weight(1f)
                         .fillMaxWidth(),
                 ) { idx ->
-                    val paneTheme = SONG_THEMES[idx % SONG_THEMES.size]
+                    val panePalette = rememberOledAccent(top3[idx].song.thumbnailUrl, idx)
                     Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val dist = abs((pagerState.currentPage - idx) + pagerState.currentPageOffsetFraction)
+                                    .coerceIn(0f, 1f)
+                                val sc = 1f - 0.055f * dist
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = 1f - 0.36f * dist
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         SongPosterPane(
                             entry = top3[idx],
-                            auraColor = paneTheme.bloom,
+                            rank = idx + 1,
+                            totalMs = summary.totalMs,
+                            palette = panePalette,
                             forShare = false,
                             onTapCover = { onTapCover(top3[idx].song) },
                         )
@@ -2379,12 +2767,6 @@ internal fun SongRevealCarouselSlide(
 
 /**
  * Isolated draw-only 4x7 smooth spotlight-wave mosaic reveal (~2.68s total).
- *
- * Pacing:
- *  - 0 .. 1,550 ms : Unhurried roving Gaussian spotlight sweeping across 8 tiles
- *  - 1,550 .. 2,020 ms : Dramatic lock-on as the winner cover glides to center & zooms up
- *  - 2,020 .. 2,200 ms : Hero hold beat
- *  - 2,150 .. 2,680 ms : Silky cross-dissolve into the foreground Song poster
  */
 @Composable
 private fun SongMosaicRevealLayer(
@@ -2396,7 +2778,6 @@ private fun SongMosaicRevealLayer(
     onRevealForeground: () -> Unit,
     onFinished: () -> Unit,
 ) {
-    // Plain mutable float elapsed ms read ONLY inside Canvas draw lambda (draw-phase invalidation only!)
     val elapsedState = remember(runKey) { mutableFloatStateOf(0f) }
     val waypoints = remember(runKey) {
         val rng = Random(runKey.toLong() * 37L + 11L)
@@ -2443,7 +2824,6 @@ private fun SongMosaicRevealLayer(
         val cellH = (size.height - gap * (rows - 1)) / rows
         val cornerR = CornerRadius(10.dp.toPx(), 10.dp.toPx())
 
-        // Overall opacity: full presence through 2,200ms, then silky fade out through 2,680ms
         val globalOpacity = if (ms < 2_200f) {
             0.94f
         } else {
@@ -2452,15 +2832,12 @@ private fun SongMosaicRevealLayer(
         }
         if (globalOpacity <= 0.01f) return@Canvas
 
-        // Winner lock progress (1,550ms .. 2,020ms, held until 2,200ms)
         val winP = easeOutCubicLocal(((ms - 1_550f) / 470f).coerceIn(0f, 1f))
-        // Smooth roving search cursor gliding continuously through 8 waypoints during 0..1,550ms
         val searchU = (ms / 1_550f).coerceIn(0f, 1f)
         val segFloat = searchU * (waypoints.size - 1).coerceAtLeast(1)
         val segA = segFloat.toInt().coerceIn(0, waypoints.lastIndex)
         val segB = (segA + 1).coerceIn(0, waypoints.lastIndex)
         val segRawT = (segFloat - segA).coerceIn(0f, 1f)
-        // Cosine ease between waypoints so the spotlight glides organically instead of sharp zig-zags
         val segT = (1f - cos(segRawT * PI.toFloat())) * 0.5f
         val wA = waypoints[segA]
         val wB = waypoints[segB]
@@ -2503,7 +2880,6 @@ private fun SongMosaicRevealLayer(
             }
         }
 
-        // Draw all 27 surrounding tiles with smooth wave + soft Gaussian spotlight
         for (i in 0 until 28) {
             if (i == winnerIdx) continue
             val r = i / cols
@@ -2523,7 +2899,6 @@ private fun SongMosaicRevealLayer(
             drawTileAt(i, cx, cy, sc, alpha, tileUrls.getOrNull(i), dropShadow = false)
         }
 
-        // Draw winner tile on top — smoothly glides to exact center & zooms cleanly!
         val wr = winnerIdx / cols
         val wc = winnerIdx % cols
         val startCx = wc * (cellW + gap) + cellW * 0.5f
@@ -2539,7 +2914,9 @@ private fun SongMosaicRevealLayer(
 @Composable
 private fun SongPosterPane(
     entry: RankedSong,
-    auraColor: Color,
+    rank: Int,
+    totalMs: Long,
+    palette: OledAccentPalette,
     forShare: Boolean,
     onTapCover: () -> Unit,
 ) {
@@ -2556,10 +2933,16 @@ private fun SongPosterPane(
     val lyricStep = remember(entry.song.videoId, lyricsRevision) {
         ReplayLyricsCache.selectedIndex(entry.song.videoId)
     }
-    val displayedLyric = lyricLines.getOrNull(lyricStep % lyricLines.size.coerceAtLeast(1))
+    val safeLyricIdx = if (lyricLines.isEmpty()) 0 else lyricStep % lyricLines.size
+    val displayedLyric = lyricLines.getOrNull(safeLyricIdx)
 
-    val auraBoxSize = if (forShare) 252.dp else 286.dp
-    val coverSize = if (forShare) 222.dp else 248.dp
+    val kicker = SONG_EDITORIAL_KICKERS[(rank - 1).coerceAtLeast(0) % SONG_EDITORIAL_KICKERS.size]
+    val coverSize = if (forShare) 216.dp else 244.dp
+    val rankTopPad = if (forShare) 52.dp else 60.dp
+    val rankFontSize = if (forShare) 108.sp else 124.sp
+    val rankOffsetY = if (forShare) (-14).dp else (-18).dp
+    val albumSub = entry.song.albumName?.trim()
+        ?.takeIf { it.isNotEmpty() && !it.equals(entry.song.title.trim(), ignoreCase = true) }
 
     Column(
         modifier = Modifier
@@ -2567,31 +2950,57 @@ private fun SongPosterPane(
             .padding(horizontal = if (forShare) 12.dp else 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        OledEditorialKicker(
+            mutedPrefix = kicker.first,
+            boldMain = kicker.second,
+            fontSize = if (forShare) 20.sp else 22.sp,
+        )
+
+        Spacer(Modifier.height(if (forShare) 10.dp else 14.dp))
+
         Box(
             modifier = Modifier
-                .size(auraBoxSize)
+                .fillMaxWidth()
                 .drawBehind {
+                    val haloCenter = Offset(size.width * 0.5f, size.height * 0.58f)
+                    val r = coverSize.toPx() * 0.74f
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to auraColor.copy(alpha = 0.56f),
-                            0.62f to auraColor.copy(alpha = 0.18f),
+                            0.0f to palette.halo.copy(alpha = 0.44f),
+                            0.55f to palette.halo.copy(alpha = 0.14f),
                             1.0f to Color.Transparent,
-                            center = center,
-                            radius = size.minDimension * 0.62f,
+                            center = haloCenter,
+                            radius = r,
                         ),
-                        radius = size.minDimension * 0.62f,
-                        center = center,
+                        radius = r,
+                        center = haloCenter,
                     )
                 },
-            contentAlignment = Alignment.Center,
+            contentAlignment = Alignment.TopCenter,
         ) {
-            val shape = RoundedCornerShape(22.dp)
+            HeroGradientRankText(
+                rank = rank,
+                accent = palette.accent,
+                fontSize = rankFontSize,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = rankOffsetY),
+            )
+
+            val shape = RoundedCornerShape(24.dp)
             Box(
                 modifier = Modifier
+                    .padding(top = rankTopPad)
                     .size(coverSize)
-                    .shadow(26.dp, shape, clip = false)
+                    .shadow(28.dp, shape, clip = false)
                     .clip(shape)
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.linearGradient(
+                            listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.08f)),
+                        ),
+                        shape = shape,
+                    )
                     .clickable(enabled = !forShare) {
                         ReplayLyricsCache.advance(entry.song.videoId)
                         onTapCover()
@@ -2607,45 +3016,54 @@ private fun SongPosterPane(
             }
         }
 
-        Spacer(Modifier.height(if (forShare) 6.dp else 8.dp))
+        Spacer(Modifier.height(if (forShare) 14.dp else 18.dp))
 
         Text(
             text = entry.song.title,
             fontFamily = SFProDisplay,
             fontWeight = FontWeight.W800,
-            fontSize = if (forShare) 29.sp else 31.sp,
-            lineHeight = if (forShare) 31.sp else 33.sp,
-            letterSpacing = (-1.1).sp,
+            fontSize = if (forShare) 25.sp else 28.sp,
+            lineHeight = if (forShare) 27.sp else 30.sp,
+            letterSpacing = (-0.9).sp,
             color = Color.White,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
             text = entry.song.artist,
             fontFamily = SFProDisplay,
             fontWeight = FontWeight.W500,
-            fontSize = if (forShare) 15.sp else 16.sp,
-            color = Color.White.copy(alpha = 0.66f),
+            fontSize = if (forShare) 14.5.sp else 15.5.sp,
+            color = Color.White.copy(alpha = 0.72f),
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(9.dp))
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
-                    append("${grouped(entry.plays.toLong())} plays")
-                }
-                append("  ·  ")
-                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
-                    append("${minsNumberOnly(entry.ms)} minutes")
-                }
-            },
-            fontFamily = SFProDisplay,
-            fontSize = 13.5.sp,
-            color = Color.White.copy(alpha = 0.56f),
+        if (albumSub != null) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = albumSub,
+                fontFamily = SFProDisplay,
+                fontWeight = FontWeight.W500,
+                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.44f),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Spacer(Modifier.height(if (forShare) 14.dp else 18.dp))
+
+        BorderlessThreeStatRow(
+            plays = entry.plays,
+            ms = entry.ms,
+            totalMs = totalMs,
+            accent = palette.accent,
+            valueSize = if (forShare) 18.sp else 19.sp,
+            modifier = Modifier.width(if (forShare) 290.dp else 312.dp),
         )
 
         if (displayedLyric != null) {
@@ -2653,34 +3071,89 @@ private fun SongPosterPane(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = 6.dp)
                     .clickable(enabled = !forShare && lyricLines.size > 1) {
                         ReplayLyricsCache.advance(entry.song.videoId)
                     },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = displayedLyric,
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W600,
-                    fontSize = if (forShare) 14.5.sp else 15.5.sp,
-                    lineHeight = if (forShare) 20.sp else 21.5.sp,
-                    letterSpacing = (-0.2).sp,
-                    color = Color.White.copy(alpha = 0.86f),
-                    textAlign = TextAlign.Center,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!forShare && lyricLines.size > 1) {
+                if (forShare) {
                     Text(
-                        text = "Tap lyric to change",
+                        text = displayedLyric,
                         fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.W500,
-                        fontSize = 11.sp,
-                        letterSpacing = 0.3.sp,
-                        color = Color.White.copy(alpha = 0.36f),
+                        fontWeight = FontWeight.W600,
+                        fontSize = 14.5.sp,
+                        lineHeight = 19.5.sp,
+                        letterSpacing = (-0.2).sp,
+                        color = Color.White.copy(alpha = 0.90f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                } else {
+                    AnimatedContent(
+                        targetState = displayedLyric,
+                        transitionSpec = {
+                            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 4 }) togetherWith
+                                (fadeOut(tween(180)) +
+                                    slideOutVertically(tween(200)) { -it / 4 })
+                        },
+                        label = "lyricSwap",
+                    ) { line ->
+                        Text(
+                            text = line,
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W600,
+                            fontSize = 15.5.sp,
+                            lineHeight = 21.sp,
+                            letterSpacing = (-0.25).sp,
+                            color = Color.White.copy(alpha = 0.92f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (lyricLines.size > 1) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Tap lyric to change",
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W500,
+                                fontSize = 11.sp,
+                                letterSpacing = 0.2.sp,
+                                color = Color.White.copy(alpha = 0.40f),
+                            )
+                            val dotCount = lyricLines.size.coerceAtMost(5)
+                            val activeDot = safeLyricIdx % dotCount
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                repeat(dotCount) { dIdx ->
+                                    val dotW by animateDpAsState(
+                                        targetValue = if (dIdx == activeDot) 12.dp else 4.5.dp,
+                                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                                        label = "lyricDot$dIdx",
+                                    )
+                                    Box(
+                                        Modifier
+                                            .width(dotW)
+                                            .height(4.5.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (dIdx == activeDot) Color.White
+                                                else Color.White.copy(alpha = 0.30f),
+                                            ),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2716,245 +3189,386 @@ internal fun TopSongsBillboardSlide(
     }
     val safeSpot = spotlightIdx.coerceIn(0, rows.lastIndex)
     val spot = rows[safeSpot]
-    val maxMs = rows.first().ms.coerceAtLeast(1L)
+    val top5Plays = remember(rows) { rows.sumOf { it.plays } }
+    val top5Ms = remember(rows) { rows.sumOf { it.ms } }
+    val top5Share = remember(top5Ms, summary.totalMs) { formatReplaySharePercent(top5Ms, summary.totalMs) }
 
-    val barProgress = remember(summary) { Animatable(0f) }
-    LaunchedEffect(isCurrent, summary) {
+    val activePalette = rememberOledAccent(spot.artworkUrl, safeSpot)
+    val animAccent by animateColorAsState(
+        targetValue = activePalette.accent,
+        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        label = "t5Accent",
+    )
+    val animHalo by animateColorAsState(
+        targetValue = activePalette.halo,
+        animationSpec = tween(440, easing = FastOutSlowInEasing),
+        label = "t5Halo",
+    )
+    val animBloomA by animateColorAsState(
+        targetValue = activePalette.bloomA,
+        animationSpec = tween(480, easing = FastOutSlowInEasing),
+        label = "t5BA",
+    )
+    val animBloomB by animateColorAsState(
+        targetValue = activePalette.bloomB,
+        animationSpec = tween(480, easing = FastOutSlowInEasing),
+        label = "t5BB",
+    )
+
+    // Buttery smooth "emerging from nothingness" animation whenever slide enters or song changes
+    val heroScale = remember { Animatable(0.10f) }
+    val heroAlpha = remember { Animatable(0f) }
+    val haloScale = remember { Animatable(0.28f) }
+    LaunchedEffect(safeSpot, isCurrent) {
         if (isCurrent) {
-            barProgress.snapTo(0f)
-            barProgress.animateTo(1f, tween(760, easing = FastOutSlowInEasing))
+            heroScale.snapTo(0.10f)
+            heroAlpha.snapTo(0f)
+            haloScale.snapTo(0.28f)
+            launch {
+                heroScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 260f),
+                )
+            }
+            launch {
+                heroAlpha.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(300, easing = FastOutSlowInEasing),
+                )
+            }
+            launch {
+                haloScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 210f),
+                )
+            }
         }
     }
-
-    val (topBg, bloomA, bloomB) = TOP_SONG_BLOOMS[safeSpot % TOP_SONG_BLOOMS.size]
-    val animTop by animateColorAsState(topBg, tween(420), label = "tsTop")
-    val animBloomA by animateColorAsState(bloomA, tween(420), label = "tsBA")
-    val animBloomB by animateColorAsState(bloomB, tween(420), label = "tsBB")
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .twilightBackdrop(
-                topColor = animTop,
-                midColor = Color(0xFF140914),
-                bottomColor = Color(0xFF0C070E),
-                bloomA = Triple(Offset(0.14f, 0.12f), 0.72f, animBloomA),
-                bloomB = Triple(Offset(0.88f, 0.76f), 0.66f, animBloomB),
-            ),
+            .oledVoidBackdrop(bloomA = animBloomA, bloomB = animBloomB),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .displayCutoutPadding()
-                .padding(start = 24.dp, end = 24.dp, top = 60.dp, bottom = 84.dp),
+                .padding(start = 22.dp, end = 22.dp, top = 58.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    AppleSentence(mutedPrefix = "Your\n", boldMain = "top 5 songs.")
-                    Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(bottom = 3.dp)) {
-                        Text(
-                            text = grouped(summary.distinctSongs.toLong()),
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W800,
-                            fontSize = 16.sp,
-                            letterSpacing = (-0.4).sp,
-                            color = Color.White,
-                        )
-                        Text(
-                            text = "SONGS PLAYED",
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W600,
-                            fontSize = 10.sp,
-                            letterSpacing = 0.7.sp,
-                            color = Color.White.copy(alpha = 0.50f),
-                        )
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = Color.White.copy(alpha = 0.48f), fontWeight = FontWeight.W800)) {
+                            append("Your ")
+                        }
+                        withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W900)) {
+                            append("top 5 songs.")
+                        }
+                    },
+                    fontFamily = ReplayHeavyFont,
+                    fontSize = 25.sp,
+                    lineHeight = 27.sp,
+                    letterSpacing = (-0.9).sp,
+                )
+                Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(bottom = 1.dp)) {
+                    Text(
+                        text = grouped(summary.distinctSongs.toLong()),
+                        fontFamily = ReplayHeavyFont,
+                        fontWeight = FontWeight.W900,
+                        fontSize = 17.sp,
+                        letterSpacing = (-0.4).sp,
+                        color = Color.White,
+                    )
+                    Text(
+                        text = "SONGS PLAYED",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 8.5.sp,
+                        letterSpacing = 0.9.sp,
+                        color = Color.White.copy(alpha = 0.46f),
+                    )
                 }
+            }
 
-                Spacer(Modifier.height(14.dp))
-
-                Row(
+            // Big square selected artwork blooming out of nothingness on top of all 5 songs
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(174.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(18.dp, RoundedCornerShape(18.dp), clip = false)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFF17111C))
-                        .clickable { summary.songs.getOrNull(safeSpot)?.song?.let(onTapSong) }
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        .size(226.dp)
+                        .graphicsLayer {
+                            val hs = haloScale.value
+                            scaleX = hs
+                            scaleY = hs
+                            alpha = heroAlpha.value
+                        }
+                        .drawBehind {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.0f to animHalo.copy(alpha = 0.48f),
+                                    0.56f to animHalo.copy(alpha = 0.14f),
+                                    1.0f to Color.Transparent,
+                                    center = center,
+                                    radius = size.minDimension * 0.50f,
+                                ),
+                                radius = size.minDimension * 0.50f,
+                                center = center,
+                            )
+                        },
+                )
+                val heroShape = RoundedCornerShape(20.dp)
+                Box(
+                    modifier = Modifier
+                        .size(160.dp)
+                        .graphicsLayer {
+                            val sc = heroScale.value
+                            scaleX = sc
+                            scaleY = sc
+                            alpha = heroAlpha.value
+                        }
+                        .shadow(26.dp, heroShape, clip = false)
+                        .clip(heroShape)
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.linearGradient(
+                                listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.08f)),
+                            ),
+                            shape = heroShape,
+                        )
+                        .clickable { summary.songs.getOrNull(safeSpot)?.song?.let(onTapSong) },
                 ) {
                     Cover(
                         url = spot.artworkUrl,
                         fallbackText = spot.title,
-                        size = 72.dp,
-                        shape = RoundedCornerShape(14.dp),
-                        px = CARD_ART_PX,
-                        elevated = true,
+                        size = 160.dp,
+                        shape = heroShape,
+                        px = HEADER_ART_PX,
                     )
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = if (safeSpot == 0) "#1 MOST PLAYED" else "#${safeSpot + 1} TOP SONG",
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W800,
-                            fontSize = 10.sp,
-                            letterSpacing = 1.2.sp,
-                            color = Color(0xFFF8D48C),
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = spot.title,
-                            fontFamily = ReplayHeavyFont,
-                            fontWeight = FontWeight.W900,
-                            fontSize = 20.sp,
-                            letterSpacing = (-0.6).sp,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (!spot.subtitle.isNullOrBlank()) {
-                            Text(
-                                text = spot.subtitle,
-                                fontFamily = SFProDisplay,
-                                fontWeight = FontWeight.W500,
-                                fontSize = 13.sp,
-                                color = Color.White.copy(alpha = 0.70f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = grouped(spot.plays.toLong()),
-                            fontFamily = ReplayHeavyFont,
-                            fontWeight = FontWeight.W900,
-                            fontSize = 23.sp,
-                            letterSpacing = (-0.8).sp,
-                            color = Color.White,
-                        )
-                        Text(
-                            text = formatMinsOnly(spot.ms).uppercase(Locale.ROOT),
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W700,
-                            fontSize = 10.sp,
-                            letterSpacing = 0.4.sp,
-                            color = Color.White.copy(alpha = 0.56f),
-                        )
-                    }
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // 5 Songs List — Puffed / enlarged active row, ZERO progress bars, "mins" unit
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
                 rows.forEachIndexed { idx, row ->
                     val isSpot = idx == safeSpot
-                    val frac = ((row.ms.toFloat() / maxMs.toFloat()).coerceIn(0.08f, 1f)) * barProgress.value
-                    Row(
+                    val rowScale by animateFloatAsState(
+                        targetValue = if (isSpot) 1.032f else 0.985f,
+                        animationSpec = spring(dampingRatio = 0.74f, stiffness = 340f),
+                        label = "t5RowScale$idx",
+                    )
+                    val rowAlpha by animateFloatAsState(
+                        targetValue = if (isSpot) 1f else 0.66f,
+                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                        label = "t5RowAlpha$idx",
+                    )
+                    val artSize by animateDpAsState(
+                        targetValue = if (isSpot) 48.dp else 38.dp,
+                        animationSpec = spring(dampingRatio = 0.76f, stiffness = 340f),
+                        label = "t5ArtSize$idx",
+                    )
+                    val vertPad by animateDpAsState(
+                        targetValue = if (isSpot) 11.dp else 7.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 340f),
+                        label = "t5VertPad$idx",
+                    )
+                    val bgTint by animateColorAsState(
+                        targetValue = if (isSpot) animAccent.copy(alpha = 0.16f) else Color.Transparent,
+                        animationSpec = tween(280, easing = FastOutSlowInEasing),
+                        label = "t5RowBg$idx",
+                    )
+                    val borderTint by animateColorAsState(
+                        targetValue = if (isSpot) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+                        animationSpec = tween(280, easing = FastOutSlowInEasing),
+                        label = "t5RowBorder$idx",
+                    )
+                    val rankTint by animateColorAsState(
+                        targetValue = if (isSpot) animAccent else Color.White.copy(alpha = 0.36f),
+                        animationSpec = tween(260, easing = FastOutSlowInEasing),
+                        label = "t5RankTint$idx",
+                    )
+                    val rowShape = RoundedCornerShape(15.dp)
+
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (isSpot) Color(0xFF1A1320) else Color.Transparent)
+                            .zIndex(if (isSpot) 3f else 1f)
+                            .graphicsLayer {
+                                scaleX = rowScale
+                                scaleY = rowScale
+                                alpha = rowAlpha
+                            }
+                            .clip(rowShape)
+                            .background(
+                                Brush.horizontalGradient(
+                                    0.0f to bgTint,
+                                    0.72f to if (isSpot) Color.White.copy(alpha = 0.055f) else Color.Transparent,
+                                    1.0f to if (isSpot) Color.White.copy(alpha = 0.02f) else Color.Transparent,
+                                ),
+                            )
+                            .border(1.dp, borderTint, rowShape)
                             .clickable {
                                 spotlightIdx = idx
                                 summary.songs.getOrNull(idx)?.song?.let(onTapSong)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = "${idx + 1}",
-                            fontFamily = SFProDisplay,
-                            fontWeight = FontWeight.W800,
-                            fontSize = 14.sp,
-                            color = when {
-                                isSpot -> Color.White
-                                idx == 0 -> Color(0xFFF8D48C)
-                                else -> Color.White.copy(alpha = 0.40f)
                             },
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.width(18.dp),
-                        )
-                        Cover(
-                            url = row.artworkUrl,
-                            fallbackText = row.title,
-                            size = 44.dp,
-                            shape = RoundedCornerShape(9.dp),
-                            px = ROW_ART_PX,
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = row.title,
-                                fontFamily = SFProDisplay,
-                                fontWeight = if (isSpot) FontWeight.W800 else FontWeight.W700,
-                                fontSize = 15.sp,
-                                letterSpacing = (-0.25).sp,
-                                color = if (isSpot) Color.White else Color.White.copy(alpha = 0.84f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!row.subtitle.isNullOrBlank()) {
-                                Text(
-                                    text = row.subtitle,
-                                    fontFamily = SFProDisplay,
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.56f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.height(5.dp))
+                    ) {
+                        if (isSpot) {
                             Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(2.5.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.10f)),
-                            ) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth(frac)
-                                        .fillMaxHeight()
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isSpot) Brush.horizontalGradient(listOf(Color(0xFFFDA4AF), Color.White))
-                                            else Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.38f))),
-                                        ),
-                                )
-                            }
-                        }
-                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            if (isSpot) {
-                                EqualizerBars(playing = !muted)
-                            } else {
-                                Text(
-                                    text = grouped(row.plays.toLong()),
-                                    fontFamily = SFProDisplay,
-                                    fontWeight = FontWeight.W700,
-                                    fontSize = 12.5.sp,
-                                    color = Color.White.copy(alpha = 0.92f),
-                                )
-                            }
-                            Text(
-                                text = formatMinsOnly(row.ms),
-                                fontFamily = SFProDisplay,
-                                fontSize = 10.5.sp,
-                                color = Color.White.copy(alpha = 0.48f),
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .width(3.dp)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                                    .background(animAccent),
                             )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 11.dp, vertical = vertPad),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(11.dp),
+                        ) {
+                            Text(
+                                text = "0${idx + 1}",
+                                fontFamily = ReplayHeavyFont,
+                                fontWeight = FontWeight.W900,
+                                fontSize = if (isSpot) 18.sp else 14.sp,
+                                letterSpacing = (-0.5).sp,
+                                color = rankTint,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.width(24.dp),
+                            )
+                            val thumbShape = RoundedCornerShape(if (isSpot) 12.dp else 9.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(artSize)
+                                    .clip(thumbShape)
+                                    .border(
+                                        1.dp,
+                                        Color.White.copy(alpha = if (isSpot) 0.30f else 0.12f),
+                                        thumbShape,
+                                    ),
+                            ) {
+                                Cover(
+                                    url = row.artworkUrl,
+                                    fallbackText = row.title,
+                                    size = artSize,
+                                    shape = thumbShape,
+                                    px = ROW_ART_PX,
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = row.title,
+                                        fontFamily = SFProDisplay,
+                                        fontWeight = if (isSpot) FontWeight.W800 else FontWeight.W700,
+                                        fontSize = if (isSpot) 16.5.sp else 14.sp,
+                                        letterSpacing = (-0.3).sp,
+                                        color = if (isSpot) Color.White else Color.White.copy(alpha = 0.88f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isSpot) {
+                                        EqualizerBars(playing = !muted)
+                                    }
+                                }
+                                if (!row.subtitle.isNullOrBlank()) {
+                                    Spacer(Modifier.height(1.dp))
+                                    Text(
+                                        text = row.subtitle,
+                                        fontFamily = SFProDisplay,
+                                        fontWeight = FontWeight.W500,
+                                        fontSize = if (isSpot) 12.5.sp else 11.5.sp,
+                                        color = Color.White.copy(alpha = if (isSpot) 0.70f else 0.48f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Text(
+                                    text = formatMinsOnly(row.ms),
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W800,
+                                    fontSize = if (isSpot) 14.5.sp else 13.sp,
+                                    letterSpacing = (-0.3).sp,
+                                    color = if (isSpot) Color.White else Color.White.copy(alpha = 0.84f),
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = "${grouped(row.plays.toLong())} plays",
+                                    fontFamily = SFProDisplay,
+                                    fontWeight = FontWeight.W600,
+                                    fontSize = 10.sp,
+                                    color = Color.White.copy(alpha = if (isSpot) 0.62f else 0.42f),
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(2.dp))
+
+            // Clean borderless 3-column summary footer using "mins"
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OledStatCell(
+                        value = grouped(top5Plays.toLong()),
+                        label = "TOP 5 PLAYS",
+                        valueColor = Color.White,
+                        valueSize = 15.sp,
+                        labelSize = 8.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.12f)))
+                    OledStatCell(
+                        value = formatMinsOnly(top5Ms),
+                        label = "COMBINED",
+                        valueColor = Color.White,
+                        valueSize = 15.sp,
+                        labelSize = 8.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(Modifier.width(1.dp).height(20.dp).background(Color.White.copy(alpha = 0.12f)))
+                    OledStatCell(
+                        value = top5Share,
+                        label = "OF REPLAY",
+                        valueColor = animAccent,
+                        valueSize = 15.sp,
+                        labelSize = 8.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 }
-
 
 // ═══════════════════════════════════════════════════════════════════════════
 // SLIDE 5: #1 / #2 / #3 ALBUM REVEAL — PURE 3D FLIPPABLE ALBUM CAROUSEL
@@ -3010,31 +3624,44 @@ internal fun AlbumFlipCarouselSlide(
     }
 
     val safeIdx = (if (staticSettled) activeIndex else pagerState.currentPage).coerceIn(0, top3.lastIndex)
-    val theme = ALBUM_THEMES[safeIdx % ALBUM_THEMES.size]
-    val animTop by animateColorAsState(theme.topBg, tween(420), label = "albTop")
-    val animMid by animateColorAsState(theme.midBg, tween(420), label = "albMid")
-    val animBot by animateColorAsState(theme.botBg, tween(420), label = "albBot")
-    val animBA by animateColorAsState(theme.bloomA, tween(420), label = "albBA")
-    val animBB by animateColorAsState(theme.bloomB, tween(420), label = "albBB")
+    val activeAlbum = top3[safeIdx]
+    val activeAlbumSongArt = remember(summary, activeAlbum) {
+        summary.songs.firstOrNull {
+            it.song.albumName.equals(activeAlbum.title, ignoreCase = true) && !it.song.thumbnailUrl.isNullOrBlank()
+        }?.song?.thumbnailUrl
+    }
+    val activePalette = rememberOledAccent(
+        artworkUrl = activeAlbum.artworkUrl?.takeIf { it.isNotBlank() } ?: activeAlbumSongArt,
+        rankIndex = safeIdx,
+    )
+    val animAccent by animateColorAsState(
+        targetValue = activePalette.accent,
+        animationSpec = tween(480, easing = FastOutSlowInEasing),
+        label = "albOledAccent",
+    )
+    val animBloomA by animateColorAsState(
+        targetValue = activePalette.bloomA,
+        animationSpec = tween(520, easing = FastOutSlowInEasing),
+        label = "albOledBA",
+    )
+    val animBloomB by animateColorAsState(
+        targetValue = activePalette.bloomB,
+        animationSpec = tween(520, easing = FastOutSlowInEasing),
+        label = "albOledBB",
+    )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .twilightBackdrop(
-                topColor = animTop,
-                midColor = animMid,
-                bottomColor = animBot,
-                bloomA = Triple(Offset(0.22f, 0.16f), 0.72f, animBA),
-                bloomB = Triple(Offset(0.84f, 0.78f), 0.68f, animBB),
-            ),
+            .oledVoidBackdrop(bloomA = animBloomA, bloomB = animBloomB),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (staticSettled) Modifier else Modifier.displayCutoutPadding())
                 .padding(
-                    top = if (staticSettled) 76.dp else 64.dp,
-                    bottom = if (staticSettled) 36.dp else 82.dp,
+                    top = if (staticSettled) 28.dp else 62.dp,
+                    bottom = if (staticSettled) 26.dp else 82.dp,
                 ),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -3049,21 +3676,33 @@ internal fun AlbumFlipCarouselSlide(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(theme.dot))
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(animAccent),
+                    )
                     Text(
-                        text = "My #${safeIdx + 1} Album · ${labels.badgeLabel}",
+                        text = labels.badgeLabel.uppercase(Locale.ROOT),
                         fontFamily = SFProDisplay,
                         fontWeight = FontWeight.W700,
-                        fontSize = 13.5.sp,
-                        letterSpacing = (-0.1).sp,
-                        color = Color.White.copy(alpha = 0.86f),
+                        fontSize = 12.sp,
+                        letterSpacing = 0.7.sp,
+                        color = Color.White.copy(alpha = 0.68f),
                     )
                 }
                 if (!staticSettled && top3.size > 1) {
                     RankSwitcherRow(
                         count = top3.size,
                         activeIndex = safeIdx,
-                        onSelect = { target -> scope.launch { pagerState.animateScrollToPage(target) } },
+                        onSelect = { target ->
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    page = target,
+                                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 320f),
+                                )
+                            }
+                        },
                     )
                 }
             }
@@ -3079,7 +3718,7 @@ internal fun AlbumFlipCarouselSlide(
                         summary = summary,
                         album = top3[safeIdx],
                         rank = safeIdx + 1,
-                        theme = theme,
+                        palette = activePalette,
                         labels = labels,
                         replaySeed = 0,
                         forShare = true,
@@ -3093,16 +3732,40 @@ internal fun AlbumFlipCarouselSlide(
                         .weight(1f)
                         .fillMaxWidth(),
                 ) { idx ->
-                    AlbumFlipPane(
-                        summary = summary,
-                        album = top3[idx],
-                        rank = idx + 1,
-                        theme = ALBUM_THEMES[idx % ALBUM_THEMES.size],
-                        labels = labels,
-                        replaySeed = (if (idx == safeIdx) replaySeed else 0) + resetCounter * 1_000,
-                        forShare = false,
-                        onPreviewTrack = onPreviewTrack,
+                    val alb = top3[idx]
+                    val fallbackArt = remember(summary, alb) {
+                        summary.songs.firstOrNull {
+                            it.song.albumName.equals(alb.title, ignoreCase = true) && !it.song.thumbnailUrl.isNullOrBlank()
+                        }?.song?.thumbnailUrl
+                    }
+                    val panePalette = rememberOledAccent(
+                        artworkUrl = alb.artworkUrl?.takeIf { it.isNotBlank() } ?: fallbackArt,
+                        rankIndex = idx,
                     )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val dist = abs((pagerState.currentPage - idx) + pagerState.currentPageOffsetFraction)
+                                    .coerceIn(0f, 1f)
+                                val sc = 1f - 0.055f * dist
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = 1f - 0.36f * dist
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AlbumFlipPane(
+                            summary = summary,
+                            album = alb,
+                            rank = idx + 1,
+                            palette = panePalette,
+                            labels = labels,
+                            replaySeed = (if (idx == safeIdx) replaySeed else 0) + resetCounter * 1_000,
+                            forShare = false,
+                            onPreviewTrack = onPreviewTrack,
+                        )
+                    }
                 }
             }
 
@@ -3111,12 +3774,24 @@ internal fun AlbumFlipCarouselSlide(
     }
 }
 
+private fun topTracksForAlbum(summary: ReplaySummary, album: ReplayRow, limit: Int): List<RankedSong> {
+    val exact = summary.songs.filter { it.song.albumName.equals(album.title, ignoreCase = true) }
+    val pool = if (exact.isNotEmpty()) {
+        exact
+    } else {
+        album.subtitle?.let { artist ->
+            summary.songs.filter { it.song.artist.contains(artist, ignoreCase = true) }
+        }.orEmpty()
+    }
+    return pool.take(limit)
+}
+
 @Composable
 private fun AlbumFlipPane(
     summary: ReplaySummary,
     album: ReplayRow,
     rank: Int,
-    theme: AlbumTheme,
+    palette: OledAccentPalette,
     labels: PeriodLabels,
     replaySeed: Int,
     forShare: Boolean,
@@ -3126,29 +3801,26 @@ private fun AlbumFlipPane(
     var activeTrackIdx by remember(album.key, replaySeed) { mutableIntStateOf(0) }
     val density = LocalDensity.current.density
 
-    val entrance = remember(album.key, replaySeed) { Animatable(if (forShare) 1f else 0.86f) }
+    val entrance = remember(album.key, replaySeed) { Animatable(if (forShare) 1f else 0.88f) }
     LaunchedEffect(replaySeed, forShare) {
         if (!forShare) {
-            entrance.snapTo(0.86f)
-            entrance.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.78f))
+            entrance.snapTo(0.88f)
+            entrance.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 260f))
         }
     }
 
     val flipDeg by animateFloatAsState(
         targetValue = if (flipped) 180f else 0f,
-        animationSpec = tween(620, easing = FastOutSlowInEasing),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 200f),
         label = "albumFlipDeg",
     )
 
-    val albumSongs = remember(summary, album) {
-        val exact = summary.songs.filter { it.song.albumName.equals(album.title, ignoreCase = true) }
-        val fallback = if (exact.isNotEmpty()) exact else {
-            album.subtitle?.let { artist ->
-                summary.songs.filter { it.song.artist.contains(artist, ignoreCase = true) }
-            }.orEmpty()
-        }
-        fallback.take(3)
+    val albumSongs = remember(summary, album) { topTracksForAlbum(summary, album, 5) }
+    val songArt = remember(albumSongs) {
+        albumSongs.firstOrNull { !it.song.thumbnailUrl.isNullOrBlank() }?.song?.thumbnailUrl
     }
+    val kicker = ALBUM_EDITORIAL_KICKERS[(rank - 1).coerceAtLeast(0) % ALBUM_EDITORIAL_KICKERS.size]
+    val coverSize = 244.dp
 
     Column(
         modifier = Modifier
@@ -3156,45 +3828,72 @@ private fun AlbumFlipPane(
             .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        OledEditorialKicker(
+            mutedPrefix = kicker.first,
+            boldMain = kicker.second,
+            fontSize = 22.sp,
+        )
+
+        Spacer(Modifier.height(14.dp))
+
         Box(
             modifier = Modifier
-                .size(286.dp)
+                .fillMaxWidth()
                 .drawBehind {
+                    val haloCenter = Offset(size.width * 0.5f, size.height * 0.58f)
+                    val r = coverSize.toPx() * 0.74f
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to theme.dot.copy(alpha = 0.34f),
-                            0.60f to theme.dot.copy(alpha = 0.10f),
+                            0.0f to palette.halo.copy(alpha = 0.44f),
+                            0.56f to palette.halo.copy(alpha = 0.14f),
                             1.0f to Color.Transparent,
-                            center = center,
-                            radius = size.minDimension * 0.62f,
+                            center = haloCenter,
+                            radius = r,
                         ),
-                        radius = size.minDimension * 0.62f,
-                        center = center,
+                        radius = r,
+                        center = haloCenter,
                     )
                 },
-            contentAlignment = Alignment.Center,
+            contentAlignment = Alignment.TopCenter,
         ) {
-            val shape = RoundedCornerShape(22.dp)
+            HeroGradientRankText(
+                rank = rank,
+                accent = palette.accent,
+                fontSize = 124.sp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-18).dp),
+            )
+
+            val shape = RoundedCornerShape(24.dp)
             Box(
                 modifier = Modifier
-                    .size(246.dp)
+                    .padding(top = 60.dp)
+                    .size(coverSize)
                     .graphicsLayer {
-                        scaleX = entrance.value
-                        scaleY = entrance.value
+                        val turnDip = 1f - 0.055f * sin(flipDeg * (PI / 180.0)).toFloat().coerceAtLeast(0f)
+                        val sc = entrance.value * turnDip
+                        scaleX = sc
+                        scaleY = sc
                         rotationY = flipDeg
-                        cameraDistance = 14f * density
+                        cameraDistance = 15f * density
                     }
-                    .shadow(26.dp, shape, clip = false)
+                    .shadow(28.dp, shape, clip = false)
                     .clip(shape)
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), shape)
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.linearGradient(
+                            listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.08f)),
+                        ),
+                        shape = shape,
+                    )
                     .clickable(enabled = !forShare) { flipped = !flipped },
             ) {
                 if (flipDeg <= 90f) {
-                    val songArt = albumSongs.firstOrNull { !it.song.thumbnailUrl.isNullOrBlank() }?.song?.thumbnailUrl
                     Cover(
                         url = album.artworkUrl?.takeIf { it.isNotBlank() } ?: songArt,
                         fallbackText = album.title,
-                        size = 246.dp,
+                        size = coverSize,
                         shape = shape,
                         px = HEADER_ART_PX,
                         fallbackUrl = songArt,
@@ -3206,12 +3905,12 @@ private fun AlbumFlipPane(
                             .graphicsLayer { rotationY = 180f }
                             .background(
                                 Brush.linearGradient(
-                                    0.0f to theme.backTint,
-                                    0.72f to Color(0xFF101018),
-                                    1.0f to Color(0xFF0A0A10),
+                                    0.0f to Color(0xFF15131D),
+                                    0.60f to Color(0xFF0A090F),
+                                    1.0f to Color(0xFF040407),
                                 ),
                             )
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column {
@@ -3224,7 +3923,7 @@ private fun AlbumFlipPane(
                                     text = album.title,
                                     fontFamily = SFProDisplay,
                                     fontWeight = FontWeight.W800,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.5.sp,
                                     color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -3234,57 +3933,57 @@ private fun AlbumFlipPane(
                                 Text(
                                     text = "#$rank ALBUM",
                                     fontFamily = SFProDisplay,
-                                    fontWeight = FontWeight.W700,
-                                    fontSize = 9.5.sp,
-                                    letterSpacing = 1.1.sp,
-                                    color = Color.White.copy(alpha = 0.56f),
+                                    fontWeight = FontWeight.W800,
+                                    fontSize = 9.sp,
+                                    letterSpacing = 1.0.sp,
+                                    color = palette.accent,
                                 )
                             }
-                            Spacer(Modifier.height(8.dp))
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.16f))
+                            Spacer(Modifier.height(7.dp))
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
                         }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             if (albumSongs.isEmpty()) {
                                 Text(
                                     text = "${formatMinsOnly(album.ms)} listened across this release",
                                     fontFamily = SFProDisplay,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.sp,
                                     color = Color.White.copy(alpha = 0.68f),
                                 )
                             } else {
-                                albumSongs.forEachIndexed { ti, tr ->
+                                albumSongs.take(4).forEachIndexed { ti, tr ->
                                     val isSel = ti == activeTrackIdx
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color.White.copy(alpha = if (isSel) 0.16f else 0.06f))
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(Color.White.copy(alpha = if (isSel) 0.15f else 0.05f))
                                             .clickable {
                                                 activeTrackIdx = ti
                                                 onPreviewTrack(tr.song, album.artworkUrl ?: tr.song.thumbnailUrl)
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            .padding(horizontal = 9.dp, vertical = 6.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Row(
                                             modifier = Modifier.weight(1f),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
                                                 text = "0${ti + 1}",
                                                 fontFamily = SFProDisplay,
                                                 fontWeight = FontWeight.W800,
-                                                fontSize = 10.5.sp,
-                                                color = theme.dot,
+                                                fontSize = 10.sp,
+                                                color = palette.accent,
                                             )
                                             Text(
                                                 text = tr.song.title,
                                                 fontFamily = SFProDisplay,
                                                 fontWeight = FontWeight.W700,
-                                                fontSize = 12.5.sp,
+                                                fontSize = 12.sp,
                                                 color = Color.White,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -3295,8 +3994,8 @@ private fun AlbumFlipPane(
                                             text = "${tr.plays} plays",
                                             fontFamily = SFProDisplay,
                                             fontWeight = FontWeight.W600,
-                                            fontSize = 10.sp,
-                                            color = Color.White.copy(alpha = 0.60f),
+                                            fontSize = 9.5.sp,
+                                            color = Color.White.copy(alpha = 0.54f),
                                         )
                                     }
                                 }
@@ -3305,109 +4004,83 @@ private fun AlbumFlipPane(
 
                         Column {
                             HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Bottom,
-                            ) {
-                                Text(
-                                    text = "ZEN EDITION · ${labels.stripYearTag}\n${minsNumberOnly(album.ms)} MINS · ${album.plays} PLAYS",
-                                    fontFamily = SFProDisplay,
-                                    fontWeight = FontWeight.W700,
-                                    fontSize = 8.5.sp,
-                                    lineHeight = 12.sp,
-                                    letterSpacing = 1.0.sp,
-                                    color = Color.White.copy(alpha = 0.46f),
-                                )
-                                Canvas(Modifier.size(width = 48.dp, height = 18.dp)) {
-                                    val pattern = listOf(2f, 1f, 3f, 1f, 1.5f, 2.5f, 1f, 2f, 1f, 3f, 1.5f, 2f)
-                                    var x = 0f
-                                    pattern.forEachIndexed { idx, w ->
-                                        val px = w.dp.toPx() * 0.65f
-                                        if (idx % 2 == 0 && x < size.width) {
-                                            drawRect(
-                                                color = Color.White.copy(alpha = 0.62f),
-                                                topLeft = Offset(x, 0f),
-                                                size = Size(px.coerceAtMost(size.width - x), size.height),
-                                            )
-                                        }
-                                        x += px + 1.2.dp.toPx()
-                                    }
-                                }
-                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "ZEN EDITION · ${labels.stripYearTag} · ${minsNumberOnly(album.ms)} MINS",
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W700,
+                                fontSize = 8.5.sp,
+                                letterSpacing = 1.0.sp,
+                                color = Color.White.copy(alpha = 0.44f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(18.dp))
 
         Text(
             text = album.title,
             fontFamily = SFProDisplay,
             fontWeight = FontWeight.W800,
-            fontSize = 30.sp,
-            lineHeight = 32.sp,
-            letterSpacing = (-1.1).sp,
+            fontSize = 28.sp,
+            lineHeight = 30.sp,
+            letterSpacing = (-0.95).sp,
             color = Color.White,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         if (!album.subtitle.isNullOrBlank()) {
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = album.subtitle,
                 fontFamily = SFProDisplay,
                 fontWeight = FontWeight.W500,
-                fontSize = 16.sp,
-                color = Color.White.copy(alpha = 0.66f),
+                fontSize = 15.5.sp,
+                color = Color.White.copy(alpha = 0.70f),
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
-                    append("${grouped(album.plays.toLong())} plays")
-                }
-                append("  ·  ")
-                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W700)) {
-                    append("${minsNumberOnly(album.ms)} minutes")
-                }
-            },
-            fontFamily = SFProDisplay,
-            fontSize = 13.5.sp,
-            color = Color.White.copy(alpha = 0.56f),
+
+        Spacer(Modifier.height(18.dp))
+
+        BorderlessThreeStatRow(
+            plays = album.plays,
+            ms = album.ms,
+            totalMs = summary.totalMs,
+            accent = palette.accent,
+            modifier = Modifier.width(312.dp),
         )
 
         if (!forShare) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xFF1C1B26))
                     .clickable { flipped = !flipped }
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = Color.White.copy(alpha = 0.56f),
                     modifier = Modifier.size(13.dp),
                 )
                 Text(
-                    text = if (flipped) "Flip to cover" else "Flip for tracklist",
+                    text = if (flipped) "Flip to cover" else "Tap cover for tracklist",
                     fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W700,
+                    fontWeight = FontWeight.W600,
                     fontSize = 12.sp,
-                    color = Color.White,
+                    color = Color.White.copy(alpha = 0.54f),
                 )
             }
         }
@@ -5354,46 +6027,24 @@ private fun SongShareStoryCard(
         SummaryPosterSlide(summary, labels, forShare = true)
         return
     }
-    val theme = SONG_THEMES[safeIdx % SONG_THEMES.size]
+    val palette = rememberOledAccent(entry.song.thumbnailUrl, safeIdx)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .twilightBackdrop(
-                topColor = theme.topBg,
-                midColor = theme.midBg,
-                bottomColor = theme.botBg,
-                bloomA = Triple(Offset(0.50f, 0.36f), 0.72f, theme.bloom),
-                bloomB = Triple(Offset(0.86f, 0.90f), 0.60f, theme.bloom.copy(alpha = 0.24f)),
-            ),
+            .oledVoidBackdrop(bloomA = palette.bloomA, bloomB = palette.bloomB),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 52.dp, bottom = 34.dp, start = 24.dp, end = 24.dp),
+                .padding(top = 28.dp, bottom = 24.dp, start = 20.dp, end = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "My #${safeIdx + 1} Song",
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W800,
-                    fontSize = 26.sp,
-                    letterSpacing = 0.3.sp,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = labels.badgeLabel,
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W600,
-                    fontSize = 13.sp,
-                    color = Color.White.copy(alpha = 0.56f),
-                    textAlign = TextAlign.Center,
-                )
-            }
+            ShareCardTopHeader(
+                periodLabel = labels.badgeLabel,
+                accent = palette.accent,
+            )
 
             Box(
                 modifier = Modifier
@@ -5403,17 +6054,49 @@ private fun SongShareStoryCard(
             ) {
                 SongPosterPane(
                     entry = entry,
-                    auraColor = theme.bloom,
+                    rank = safeIdx + 1,
+                    totalMs = summary.totalMs,
+                    palette = palette,
                     forShare = true,
                     onTapCover = {},
                 )
             }
 
-            ShareCardBrandFooter(accentColor = theme.dot.copy(alpha = 0.92f))
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "ZEN REPLAY · ${labels.badgeLabel.uppercase(Locale.ROOT)}",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.0.sp,
+                        color = Color.White.copy(alpha = 0.44f),
+                    )
+                    Text(
+                        text = "#%02d SONG".format(Locale.US, safeIdx + 1),
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W800,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.0.sp,
+                        color = palette.accent,
+                    )
+                }
+            }
         }
     }
 }
 
+/**
+ * Larger Split Gatefold Share Card for Top 3 Albums ONLY:
+ * Left-shifted album cover + stroke-free #01 on left, Top 5 tracks of that album on right,
+ * bold album metadata & borderless 3-column stats below (zero "Tap cover for tracklist").
+ */
 @Composable
 private fun AlbumShareStoryCard(
     summary: ReplaySummary,
@@ -5427,66 +6110,272 @@ private fun AlbumShareStoryCard(
         SummaryPosterSlide(summary, labels, forShare = true)
         return
     }
-    val theme = ALBUM_THEMES[safeIdx % ALBUM_THEMES.size]
+    val albumTracks = remember(summary, album) { topTracksForAlbum(summary, album, 5) }
+    val songArt = remember(albumTracks) {
+        albumTracks.firstOrNull { !it.song.thumbnailUrl.isNullOrBlank() }?.song?.thumbnailUrl
+    }
+    val palette = rememberOledAccent(
+        artworkUrl = album.artworkUrl?.takeIf { it.isNotBlank() } ?: songArt,
+        rankIndex = safeIdx,
+    )
+    val kicker = ALBUM_EDITORIAL_KICKERS[safeIdx % ALBUM_EDITORIAL_KICKERS.size]
+    val coverSize = 180.dp
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .twilightBackdrop(
-                topColor = theme.topBg,
-                midColor = theme.midBg,
-                bottomColor = theme.botBg,
-                bloomA = Triple(Offset(0.22f, 0.16f), 0.72f, theme.bloomA),
-                bloomB = Triple(Offset(0.84f, 0.80f), 0.68f, theme.bloomB),
-            ),
+            .oledVoidBackdrop(bloomA = palette.bloomA, bloomB = palette.bloomB),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 52.dp, bottom = 34.dp, start = 24.dp, end = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(horizontal = 20.dp, vertical = 26.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "My #${safeIdx + 1} Album",
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W800,
-                    fontSize = 26.sp,
-                    letterSpacing = 0.3.sp,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
+            Column(Modifier.fillMaxWidth()) {
+                ShareCardTopHeader(
+                    periodLabel = labels.badgeLabel,
+                    accent = palette.accent,
                 )
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(14.dp))
                 Text(
-                    text = labels.badgeLabel,
-                    fontFamily = SFProDisplay,
-                    fontWeight = FontWeight.W600,
-                    fontSize = 13.sp,
-                    color = Color.White.copy(alpha = 0.56f),
-                    textAlign = TextAlign.Center,
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = Color.White.copy(alpha = 0.48f), fontWeight = FontWeight.W800)) {
+                            append(kicker.first)
+                        }
+                        withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.W900)) {
+                            append(kicker.second)
+                        }
+                    },
+                    fontFamily = ReplayHeavyFont,
+                    fontSize = 29.sp,
+                    lineHeight = 31.sp,
+                    letterSpacing = (-1.0).sp,
                 )
             }
 
-            Box(
+            // Larger Split Gatefold Hero: #01 + Album Cover on Left, Top 5 Album Tracks on Right
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .height(242.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                AlbumFlipPane(
-                    summary = summary,
-                    album = album,
-                    rank = safeIdx + 1,
-                    theme = theme,
-                    labels = labels,
-                    replaySeed = 0,
-                    forShare = true,
-                    onPreviewTrack = { _, _ -> },
-                )
+                Box(
+                    modifier = Modifier
+                        .width(coverSize)
+                        .fillMaxHeight()
+                        .drawBehind {
+                            val haloCenter = Offset(size.width * 0.5f, size.height - coverSize.toPx() * 0.48f)
+                            val r = coverSize.toPx() * 0.78f
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.0f to palette.halo.copy(alpha = 0.48f),
+                                    0.58f to palette.halo.copy(alpha = 0.14f),
+                                    1.0f to Color.Transparent,
+                                    center = haloCenter,
+                                    radius = r,
+                                ),
+                                radius = r,
+                                center = haloCenter,
+                            )
+                        },
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    HeroGradientRankText(
+                        rank = safeIdx + 1,
+                        accent = palette.accent,
+                        fontSize = 94.sp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .offset(y = (-8).dp),
+                    )
+                    val shape = RoundedCornerShape(20.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(coverSize)
+                            .shadow(26.dp, shape, clip = false)
+                            .clip(shape)
+                            .border(
+                                width = 1.dp,
+                                brush = Brush.linearGradient(
+                                    listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.08f)),
+                                ),
+                                shape = shape,
+                            ),
+                    ) {
+                        Cover(
+                            url = album.artworkUrl?.takeIf { it.isNotBlank() } ?: songArt,
+                            fallbackText = album.title,
+                            size = coverSize,
+                            shape = shape,
+                            px = HEADER_ART_PX,
+                            fallbackUrl = songArt,
+                        )
+                    }
+                }
+
+                // Vertical hairline divider + Top 5 Tracks of this Album
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    Box(
+                        Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(Color.White.copy(alpha = 0.13f)),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(start = 12.dp, top = 4.dp, bottom = 2.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (albumTracks.size >= 5) "TOP 5 TRACKS" else "TOP TRACKS",
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.W800,
+                            fontSize = 9.5.sp,
+                            letterSpacing = 1.2.sp,
+                            color = palette.accent,
+                        )
+                        if (albumTracks.isEmpty()) {
+                            Text(
+                                text = "${formatMinsOnly(album.ms)} listened",
+                                fontFamily = SFProDisplay,
+                                fontWeight = FontWeight.W600,
+                                fontSize = 12.5.sp,
+                                color = Color.White.copy(alpha = 0.65f),
+                            )
+                            Spacer(Modifier.height(1.dp))
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(top = 8.dp),
+                                verticalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                albumTracks.forEachIndexed { ti, tr ->
+                                    Column {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            verticalAlignment = Alignment.Top,
+                                        ) {
+                                            Text(
+                                                text = "0${ti + 1}",
+                                                fontFamily = SFProDisplay,
+                                                fontWeight = FontWeight.W800,
+                                                fontSize = 10.5.sp,
+                                                color = if (ti == 0) palette.accent else Color.White.copy(alpha = 0.38f),
+                                                modifier = Modifier.padding(top = 1.dp),
+                                            )
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    text = tr.song.title,
+                                                    fontFamily = SFProDisplay,
+                                                    fontWeight = if (ti == 0) FontWeight.W800 else FontWeight.W700,
+                                                    fontSize = if (ti == 0) 13.5.sp else 12.5.sp,
+                                                    lineHeight = 15.sp,
+                                                    letterSpacing = (-0.25).sp,
+                                                    color = if (ti == 0) Color.White else Color.White.copy(alpha = 0.90f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${grouped(tr.plays.toLong())} plays",
+                                                    fontFamily = SFProDisplay,
+                                                    fontWeight = FontWeight.W600,
+                                                    fontSize = 9.5.sp,
+                                                    color = Color.White.copy(alpha = 0.44f),
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                        if (ti < albumTracks.lastIndex) {
+                                            Spacer(Modifier.height(5.dp))
+                                            HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            ShareCardBrandFooter(accentColor = theme.dot.copy(alpha = 0.92f))
+            // Larger Album Metadata + Bold Borderless Stats + Footer
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.11f))
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = album.title,
+                    fontFamily = ReplayHeavyFont,
+                    fontWeight = FontWeight.W900,
+                    fontSize = 31.sp,
+                    lineHeight = 33.sp,
+                    letterSpacing = (-1.05).sp,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!album.subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = album.subtitle,
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W500,
+                        fontSize = 16.sp,
+                        letterSpacing = (-0.2).sp,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Spacer(Modifier.height(18.dp))
+                HorizontalDivider(color = Color.White.copy(alpha = 0.09f))
+                Spacer(Modifier.height(14.dp))
+
+                BorderlessThreeStatRow(
+                    plays = album.plays,
+                    ms = album.ms,
+                    totalMs = summary.totalMs,
+                    accent = palette.accent,
+                    valueSize = 24.sp,
+                    labelSize = 9.sp,
+                )
+
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "ZEN REPLAY · ${labels.badgeLabel.uppercase(Locale.ROOT)}",
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W700,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.0.sp,
+                        color = Color.White.copy(alpha = 0.44f),
+                    )
+                    Text(
+                        text = "#%02d ALBUM".format(Locale.US, safeIdx + 1),
+                        fontFamily = SFProDisplay,
+                        fontWeight = FontWeight.W800,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.0.sp,
+                        color = palette.accent,
+                    )
+                }
+            }
         }
     }
 }
