@@ -204,7 +204,7 @@ object InnerTubeXResolver {
     private val remoteStore = RemotePlayerConfigStore(http, repository, logger)
     private val cipherService = YouTubeCipherService(http, remoteStore, logger)
     private val extractor = InnerTubeExtractor(
-        configParser = YtConfigParserImpl(http, innerTube, remoteStore, logger, cipherService = cipherService),
+        configParser = YtConfigParserImpl(http, innerTube, remoteStore, cipherService = cipherService, logger = logger),
         cipherService = cipherService,
         innerTube = innerTube,
         tokenProvider = tokenProvider,
