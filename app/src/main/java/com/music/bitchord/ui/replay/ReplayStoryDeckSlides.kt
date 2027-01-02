@@ -3190,12 +3190,14 @@ private fun AlbumFlipPane(
                     .clickable(enabled = !forShare) { flipped = !flipped },
             ) {
                 if (flipDeg <= 90f) {
+                    val songArt = albumSongs.firstOrNull { !it.song.thumbnailUrl.isNullOrBlank() }?.song?.thumbnailUrl
                     Cover(
-                        url = album.artworkUrl,
+                        url = album.artworkUrl?.takeIf { it.isNotBlank() } ?: songArt,
                         fallbackText = album.title,
                         size = 246.dp,
                         shape = shape,
                         px = HEADER_ART_PX,
+                        fallbackUrl = songArt,
                     )
                 } else {
                     Column(

@@ -629,7 +629,11 @@ fun ReplayStories(
             DeckSlide.ListeningTime -> topSong to (summary.artists.firstOrNull()?.artworkUrl ?: topSong?.thumbnailUrl)
             DeckSlide.TopArtistsCards -> {
                 val artist = summary.artists.getOrNull(activeArtistIdx)
-                val byArtist = artist?.let { ReplayYear.topSongBy(summary.songs, it.title, emptySet()) } ?: topSong
+                val byArtist = artist?.let { ar ->
+                    ar.browseId?.let { bid ->
+                        summary.songs.firstOrNull { it.song.artistId == bid }?.song
+                    } ?: ReplayYear.topSongBy(summary.songs, ar.title, emptySet())
+                } ?: topSong
                 byArtist to (artist?.artworkUrl ?: byArtist?.thumbnailUrl)
             }
             DeckSlide.SongRevealCarousel -> {
@@ -778,10 +782,19 @@ fun ReplayStories(
                     activeIndex = activeArtistIdx,
                     isCurrent = isCurrent,
                     isOffscreen = isOffscreen,
-                    onActiveIndexChange = { activeArtistIdx = it },
+                    onActiveIndexChange = { next ->
+                        if (next != activeArtistIdx) {
+                            activeArtistIdx = next
+                            previewOverride = null
+                        }
+                    },
                     onTapArtist = { idx ->
                         val artist = summary.artists.getOrNull(idx)
-                        val track = artist?.let { ReplayYear.topSongBy(summary.songs, it.title, emptySet()) }
+                        val track = artist?.let { ar ->
+                            ar.browseId?.let { bid ->
+                                summary.songs.firstOrNull { it.song.artistId == bid }?.song
+                            } ?: ReplayYear.topSongBy(summary.songs, ar.title, emptySet())
+                        }
                         if (track != null) previewOverride = track to (artist.artworkUrl ?: track.thumbnailUrl)
                     },
                 )
@@ -792,7 +805,12 @@ fun ReplayStories(
                     isCurrent = isCurrent,
                     isOffscreen = isOffscreen,
                     replaySeed = replaySeed,
-                    onActiveIndexChange = { activeSongIdx = it },
+                    onActiveIndexChange = { next ->
+                        if (next != activeSongIdx) {
+                            activeSongIdx = next
+                            previewOverride = null
+                        }
+                    },
                     onTapCover = { song -> previewOverride = song to song.thumbnailUrl },
                 )
                 DeckSlide.TopSongsList -> TopSongsBillboardSlide(
@@ -810,7 +828,12 @@ fun ReplayStories(
                     isCurrent = isCurrent,
                     isOffscreen = isOffscreen,
                     replaySeed = replaySeed,
-                    onActiveIndexChange = { activeAlbumIdx = it },
+                    onActiveIndexChange = { next ->
+                        if (next != activeAlbumIdx) {
+                            activeAlbumIdx = next
+                            previewOverride = null
+                        }
+                    },
                     onPreviewTrack = { song, art -> previewOverride = song to art },
                 )
                 DeckSlide.TopAlbumsList -> TopAlbumsCascadeSlide(
@@ -1191,17 +1214,37 @@ internal fun Cover(
     px: Int,
     modifier: Modifier = Modifier,
     elevated: Boolean = false,
+    fallbackUrl: String? = null,
 ) {
     val base = modifier
         .size(size)
         .let { if (elevated) it.shadow(18.dp, shape, clip = false) else it }
         .clip(shape)
+    val candidates = remember(url, fallbackUrl, px) {
+        buildList {
+            val primary = url?.trim()?.takeIf { it.isNotEmpty() }
+            if (primary != null) {
+                val resized = primary.artworkAt(px)
+                add(resized)
+                if (resized != primary) add(primary)
+            }
+            val secondary = fallbackUrl?.trim()?.takeIf { it.isNotEmpty() }
+            if (secondary != null && secondary != primary) {
+                val resized = secondary.artworkAt(px)
+                if (resized !in this) add(resized)
+                if (secondary !in this) add(secondary)
+            }
+        }
+    }
+    var attempt by remember(candidates) { mutableIntStateOf(0) }
+    val activeModel = candidates.getOrNull(attempt)
     when {
-        url != null -> AsyncImage(
-            model = url.artworkAt(px),
+        activeModel != null -> AsyncImage(
+            model = activeModel,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = base,
+            onError = { attempt++ },
+            modifier = base.background(Color(0xFF161520)),
         )
         fallbackText.isNotBlank() -> Box(base) { InitialTile(fallbackText, size, shape) }
         else -> Box(base.background(Color.White.copy(alpha = 0.10f)))

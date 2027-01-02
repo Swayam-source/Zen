@@ -160,11 +160,23 @@ class ReplayYear(val data: ReplayYearData) {
          */
         fun topSongBy(songs: List<RankedSong>, artist: String, avoid: Set<String>): Song? {
             val want = artist.trim().lowercase(Locale.ROOT)
-            return songs.firstOrNull { ranked ->
-                ranked.song.videoId !in avoid &&
-                    (ListeningStats.primaryArtist(ranked.song.artist) ?: ranked.song.artist)
-                        .trim().lowercase(Locale.ROOT) == want
-            }?.song
+            if (want.isEmpty()) return null
+            val eligible = songs.filter { it.song.videoId !in avoid }
+            eligible.firstOrNull { ranked ->
+                (ListeningStats.primaryArtist(ranked.song.artist) ?: ranked.song.artist)
+                    .trim().lowercase(Locale.ROOT) == want
+            }?.let { return it.song }
+            eligible.firstOrNull { ranked ->
+                ranked.song.artist
+                    .split(",", "&", "•", "·", " feat. ", " ft. ", " featuring ", ignoreCase = true)
+                    .any { it.trim().lowercase(Locale.ROOT) == want }
+            }?.let { return it.song }
+            if (want.length >= 3) {
+                eligible.firstOrNull { ranked ->
+                    ranked.song.artist.contains(want, ignoreCase = true)
+                }?.let { return it.song }
+            }
+            return null
         }
 
         /**
