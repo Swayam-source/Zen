@@ -100,6 +100,9 @@ object DriveAuth {
             Http.client.newCall(request).execute().close()
             GoogleAuthUtil.clearToken(context, token)
         }
+        runCatching {
+            Identity.getSignInClient(context).signOut().await()
+        }
         Unit
     }
 

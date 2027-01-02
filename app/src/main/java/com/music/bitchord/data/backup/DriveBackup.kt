@@ -211,8 +211,13 @@ object DriveBackup {
      * The first half of connecting: a token straight away if this phone has
      * already granted one, or the consent sheet for the screen to show.
      */
-    suspend fun beginSignIn(context: Context): DriveAuth.Outcome =
-        DriveAuth.authorize(context, _settings.value.account)
+    private var pendingRevoke: kotlinx.coroutines.Job? = null
+
+    suspend fun beginSignIn(context: Context): DriveAuth.Outcome {
+        pendingRevoke?.join()
+        pendingRevoke = null
+        return DriveAuth.authorize(context, _settings.value.account)
+    }
 
     /** The second half, once the sheet has been answered. */
     suspend fun finishSignIn(context: Context, data: Intent?) {
@@ -257,7 +262,7 @@ object DriveBackup {
         _devices.value = Devices.Unknown
         PeerListening.clear()
         ListeningStats.peersChanged()
-        scope.launch { DriveAuth.revoke(context.applicationContext, account) }
+        pendingRevoke = scope.launch { DriveAuth.revoke(context.applicationContext, account) }
     }
 
     // ---- Devices ------------------------------------------------------------
