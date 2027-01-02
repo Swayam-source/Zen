@@ -111,6 +111,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import com.music.bitchord.data.stats.ReplayPeriod
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 
 internal enum class MilestoneCategory(val shortLabel: String, val cardTitle: String, val unit: String) {
     MINUTES("Minutes", "Minutes Listened", "mins"),
@@ -887,7 +888,16 @@ internal fun MilestonesFullScreenDialog(
 
                 Spacer(Modifier.height(22.dp))
 
+                val gridState = rememberLazyGridState()
+                val badgeOrderKey = remember(badges) {
+                    badges.joinToString(",") { "${it.id}:${it.unlocked}" }
+                }
+                LaunchedEffect(periodSubtitle, badgeOrderKey) {
+                    gridState.scrollToItem(0)
+                }
+
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(3),
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(bottom = 32.dp),

@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** YouTube stream extraction through InnerTubeX's live-benchmarked client catalog and cipher tiers. */
 object InnerTubeXResolver {
@@ -165,7 +166,16 @@ object InnerTubeXResolver {
         expectSuccess = false
     }
 
+    @Volatile
+    private var lastEjsCrashMs: Long = 0L
+
     private val logger = InnerTubeLogger { event ->
+        if (event.tag.contains("Ejs", ignoreCase = true) &&
+            (event.message.contains("QuickJsException", ignoreCase = true) ||
+                event.message.contains("solve failed", ignoreCase = true))
+        ) {
+            lastEjsCrashMs = MonotonicClock.nowMs()
+        }
         if (event.level == InnerTubeLogLevel.DEBUG && !debugLogging) return@InnerTubeLogger
         val details = if (event.details.isEmpty()) "" else event.details.entries.joinToString(prefix = " [", postfix = "]") { "${it.key}=${it.value}" }
         val line = "ITX ${event.tag}: ${event.message}$details"
@@ -245,23 +255,37 @@ object InnerTubeXResolver {
         innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
         // Premium's rung is ~256kbps; a ceiling under that couldn't keep it.
         val premiumOpus = premium && !requireM4a && maxKbps >= PREMIUM_OPUS_KBPS
-        val stream = extractor.extract(
-            videoId = videoId,
-            hints = ContentHints(
-                isUploaded = true.takeIf { uploaded },
-                isAgeRestricted = true.takeIf { ageRestricted },
+        val extractTimeoutMs = if (
+            !Innertube.cookie.isNullOrBlank() &&
+            lastEjsCrashMs > 0L &&
+            MonotonicClock.nowMs() - lastEjsCrashMs < EXCLUDE_MS
+        ) {
+            3_500L
+        } else {
+            7_500L
+        }
+        val stream = withTimeoutOrNull(extractTimeoutMs) {
+            extractor.extract(
+                videoId = videoId,
+                hints = ContentHints(
+                    isUploaded = true.takeIf { uploaded },
+                    isAgeRestricted = true.takeIf { ageRestricted },
+                )
+                    .withPremium(premiumOpus)
+                    .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
+                excludedClients = excludedFor(videoId) + skipClients,
+                audioQuality = when {
+                    requireM4a -> AudioQuality.MP4
+                    maxKbps <= LOW_KBPS -> AudioQuality.LOW
+                    premiumOpus -> AudioQuality.HIGH
+                    else -> AudioQuality.AUTO
+                },
+                clientPlaybackNonce = generateClientPlaybackNonce(),
             )
-                .withPremium(premiumOpus)
-                .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
-            excludedClients = excludedFor(videoId) + skipClients,
-            audioQuality = when {
-                requireM4a -> AudioQuality.MP4
-                maxKbps <= LOW_KBPS -> AudioQuality.LOW
-                premiumOpus -> AudioQuality.HIGH
-                else -> AudioQuality.AUTO
-            },
-            clientPlaybackNonce = generateClientPlaybackNonce(),
-        ) ?: return null
+        } ?: run {
+            TrackLog.w(TAG, "InnerTubeX timed out or returned null for $videoId after <=${extractTimeoutMs}ms")
+            return null
+        }
         check(stream.sabrBootstrap == null) { "SABR is not supported by this playback engine" }
         val mime = stream.mimeType.orEmpty()
         val extracted = Extracted(
