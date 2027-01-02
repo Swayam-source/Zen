@@ -204,7 +204,7 @@ object InnerTubeXResolver {
     private val remoteStore = RemotePlayerConfigStore(http, repository, logger)
     private val cipherService = YouTubeCipherService(http, remoteStore, logger)
     private val extractor = InnerTubeExtractor(
-        configParser = YtConfigParserImpl(http, innerTube, remoteStore, logger),
+        configParser = YtConfigParserImpl(http, innerTube, remoteStore, logger, cipherService = cipherService),
         cipherService = cipherService,
         innerTube = innerTube,
         tokenProvider = tokenProvider,
@@ -255,15 +255,7 @@ object InnerTubeXResolver {
         innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
         // Premium's rung is ~256kbps; a ceiling under that couldn't keep it.
         val premiumOpus = premium && !requireM4a && maxKbps >= PREMIUM_OPUS_KBPS
-        val extractTimeoutMs = if (
-            !Innertube.cookie.isNullOrBlank() &&
-            lastEjsCrashMs > 0L &&
-            MonotonicClock.nowMs() - lastEjsCrashMs < EXCLUDE_MS
-        ) {
-            3_500L
-        } else {
-            7_500L
-        }
+        val extractTimeoutMs = 12_000L
         val stream = withTimeoutOrNull(extractTimeoutMs) {
             extractor.extract(
                 videoId = videoId,
@@ -465,7 +457,7 @@ object InnerTubeXResolver {
     }
 
     private const val PLAYER_CONFIG_URL =
-        "https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json"
+        "https://raw.githubusercontent.com/MetrolistGroup/faraday/master/registry/player_configs.json"
     private const val LOW_KBPS = 64
     /** Itag 774, Premium's Opus rung. */
     private const val PREMIUM_OPUS_KBPS = 256
