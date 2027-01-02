@@ -40,6 +40,8 @@ import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.contentOrNull
+import okhttp3.MediaType.Companion.toMediaType
 
 /**
  * Turns a videoId into a URL ExoPlayer can actually stream.
@@ -374,6 +376,7 @@ object StreamResolver {
      */
     fun onSessionChanged() {
         InnerTubeXResolver.onSessionChanged()
+        authStreamHeaders.clear()
         unplayable.clear()
         UploadedTracks.clear()
     }
@@ -450,6 +453,11 @@ object StreamResolver {
                     else timed("$videoId live HLS") { liveHlsStream(videoId) } ?: found
                 }
                 ?: run {
+                    if (!Innertube.cookie.isNullOrBlank()) {
+                        timed("$videoId authWebRemix") {
+                            authenticatedWebRemixStream(videoId, maxKbps(), requireM4a = false)
+                        }?.let { return@run it }
+                    }
                     TrackLog.w(TAG, "InnerTubeX found no usable stream for $videoId; falling back to extraction")
                     timed("$videoId newPipeStream") { newPipeStream(videoId, ::pickForQuality) }
                 }
@@ -545,6 +553,26 @@ object StreamResolver {
                 askAsUpload(videoId, maxKbps, requireM4a)?.let { return it }
             }
         }
+        if (!uploaded && !Innertube.cookie.isNullOrBlank()) {
+            val ageFound = runCatching {
+                InnerTubeXResolver.extract(
+                    videoId = videoId,
+                    maxKbps = maxKbps,
+                    skipClients = skip,
+                    requireM4a = requireM4a,
+                    uploaded = false,
+                    premium = premiumAudio(),
+                    ageRestricted = true,
+                )
+            }.getOrNull()
+            if (ageFound != null) {
+                val verdict = timed("$videoId InnerTubeX ${ageFound.profileId} age-hint probe") { probe(ageFound.url) }
+                if (verdict == Probe.OK) {
+                    TrackLog.d(TAG, "resolved $videoId via InnerTubeX ${ageFound.profileId} (age-hint) @ ${ageFound.kbps}kbps")
+                    return Stream(ageFound.url, ageFound.kbps, ageFound.mimeType, ageFound.loudnessDb)
+                }
+            }
+        }
         return null
     }
 
@@ -597,7 +625,225 @@ object StreamResolver {
 
     /** The headers a media fetch for [url] must carry to match whoever minted it. */
     fun mediaHeadersFor(url: String): Map<String, String> =
-        InnerTubeXResolver.headersFor(url) ?: PlayerClient.forStreamUrl(url).mediaHeaders()
+        authStreamHeaders[url] ?: InnerTubeXResolver.headersFor(url) ?: PlayerClient.forStreamUrl(url).mediaHeaders()
+
+    /** Headers remembered for streams resolved via [authenticatedWebRemixStream]. */
+    private val authStreamHeaders = ConcurrentHashMap<String, Map<String, String>>()
+
+    /**
+     * Authenticated YouTube Music WEB_REMIX fallback for signed-in 18+ accounts when
+     * InnerTubeX's EJS cipher solver fails (`kind=sig` / `kind=n`). Uses the user's
+     * signed-in cookie + SAPISIDHASH + BotGuard PoToken and deobfuscates signatures /
+     * `n` throttling with NewPipeExtractor's [YoutubeJavaScriptPlayerManager].
+     */
+    private suspend fun authenticatedWebRemixStream(
+        videoId: String,
+        maxKbps: Int = maxKbps(),
+        requireM4a: Boolean = false,
+    ): Stream? {
+        val cookie = Innertube.cookie?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val origin = "https://music.youtube.com"
+        val authHeader = computeSapisidHash(cookie, origin) ?: return null
+        val visitorData = runCatching { Innertube.ensureVisitorData() }.getOrNull()
+        val sts = runCatching { signatureTimestamp(videoId) }.getOrNull()
+        val (playerPot, streamPot) = InnerTubeXResolver.mintPoTokens(videoId)
+
+        val clientVersion = "1.20260401.03.00"
+        val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+
+        val bodyJson = kotlinx.serialization.json.buildJsonObject {
+            put("videoId", kotlinx.serialization.json.JsonPrimitive(videoId))
+            put("contentCheckOk", kotlinx.serialization.json.JsonPrimitive(true))
+            put("racyCheckOk", kotlinx.serialization.json.JsonPrimitive(true))
+            put("context", kotlinx.serialization.json.buildJsonObject {
+                put("client", kotlinx.serialization.json.buildJsonObject {
+                    put("clientName", kotlinx.serialization.json.JsonPrimitive("WEB_REMIX"))
+                    put("clientVersion", kotlinx.serialization.json.JsonPrimitive(clientVersion))
+                    put("hl", kotlinx.serialization.json.JsonPrimitive(Innertube.currentLanguage))
+                    put("gl", kotlinx.serialization.json.JsonPrimitive(Innertube.currentRegion))
+                    if (!visitorData.isNullOrBlank()) {
+                        put("visitorData", kotlinx.serialization.json.JsonPrimitive(visitorData))
+                    }
+                })
+            })
+            if (sts != null) {
+                put("playbackContext", kotlinx.serialization.json.buildJsonObject {
+                    put("contentPlaybackContext", kotlinx.serialization.json.buildJsonObject {
+                        put("signatureTimestamp", kotlinx.serialization.json.JsonPrimitive(sts))
+                    })
+                })
+            }
+            if (!playerPot.isNullOrBlank()) {
+                put("serviceIntegrityDimensions", kotlinx.serialization.json.buildJsonObject {
+                    put("poToken", kotlinx.serialization.json.JsonPrimitive(playerPot))
+                })
+            }
+        }.toString()
+
+        val reqBuilder = okhttp3.Request.Builder()
+            .url("$origin/youtubei/v1/player?prettyPrint=false")
+            .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", userAgent)
+            .header("Origin", origin)
+            .header("Referer", "$origin/")
+            .header("X-Origin", origin)
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", clientVersion)
+            .header("Cookie", cookie)
+            .header("Authorization", authHeader)
+            .header("X-Goog-AuthUser", "0")
+        if (!visitorData.isNullOrBlank()) {
+            reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+        }
+
+        val responseBody = try {
+            Http.client.newCall(reqBuilder.build()).execute().use { res ->
+                if (!res.isSuccessful) {
+                    TrackLog.w(TAG, "authWebRemix HTTP ${res.code} for $videoId")
+                    return null
+                }
+                res.body?.string()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TrackLog.w(TAG, "authWebRemix request failed for $videoId: ${e.message}")
+            return null
+        } ?: return null
+
+        val root = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(responseBody) as? kotlinx.serialization.json.JsonObject
+        }.getOrNull() ?: return null
+
+        val playability = root["playabilityStatus"] as? kotlinx.serialization.json.JsonObject
+        val status = (playability?.get("status") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+        if (status != "OK") {
+            val reason = (playability?.get("reason") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            TrackLog.w(TAG, "authWebRemix playability for $videoId: status=$status reason=$reason")
+            return null
+        }
+
+        val loudnessDb = ((root["playerConfig"] as? kotlinx.serialization.json.JsonObject)
+            ?.get("audioConfig") as? kotlinx.serialization.json.JsonObject)
+            ?.get("loudnessDb")
+            ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toDoubleOrNull() }
+
+        val streamingData = root["streamingData"] as? kotlinx.serialization.json.JsonObject ?: return null
+        val formats = buildList<kotlinx.serialization.json.JsonObject> {
+            (streamingData["adaptiveFormats"] as? kotlinx.serialization.json.JsonArray)
+                ?.forEach { (it as? kotlinx.serialization.json.JsonObject)?.let(::add) }
+            if (isEmpty()) {
+                (streamingData["formats"] as? kotlinx.serialization.json.JsonArray)
+                    ?.forEach { (it as? kotlinx.serialization.json.JsonObject)?.let(::add) }
+            }
+        }
+
+        val audioFormats = formats.mapNotNull { fmt ->
+            val mime = (fmt["mimeType"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            if (!mime.startsWith("audio/", ignoreCase = true)) return@mapNotNull null
+            if (requireM4a && "mp4" !in mime.lowercase() && "m4a" !in mime.lowercase()) return@mapNotNull null
+            val bitrate = (fmt["bitrate"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            val kbps = (bitrate / 1000).coerceAtLeast(1)
+            kbps to fmt
+        }
+        if (audioFormats.isEmpty()) {
+            TrackLog.w(TAG, "authWebRemix returned no audio formats for $videoId")
+            return null
+        }
+
+        val mediaHeaders = mapOf(
+            "User-Agent" to userAgent,
+            "Origin" to origin,
+            "Referer" to "$origin/",
+            "Cookie" to cookie,
+        )
+
+        val remaining = audioFormats.toMutableList()
+        repeat(minOf(3, remaining.size)) {
+            val picked = underCeiling(remaining, maxKbps) ?: return null
+            val pickedPair = remaining.firstOrNull { it.second === picked }
+            if (pickedPair != null) remaining.remove(pickedPair)
+            val kbps = pickedPair?.first ?: 128
+            val mime = (picked["mimeType"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: "audio/webm"
+
+            val resolvedUrl = resolveAuthFormatUrl(videoId, picked, streamPot) ?: return@repeat
+            if (authStreamHeaders.size >= 64) authStreamHeaders.clear()
+            authStreamHeaders[resolvedUrl] = mediaHeaders
+
+            val verdict = timed("$videoId authWebRemix probe") { probe(resolvedUrl) }
+            if (verdict == Probe.OK) {
+                TrackLog.d(TAG, "resolved $videoId via authenticated WEB_REMIX + NewPipe JS @ ${kbps}kbps")
+                return Stream(resolvedUrl, kbps, mime, loudnessDb)
+            }
+            authStreamHeaders.remove(resolvedUrl)
+            TrackLog.w(TAG, "authWebRemix format ${kbps}kbps failed probe for $videoId: $verdict")
+        }
+        return null
+    }
+
+    private suspend fun resolveAuthFormatUrl(
+        videoId: String,
+        fmt: kotlinx.serialization.json.JsonObject,
+        streamPot: String?,
+    ): String? {
+        val directUrl = (fmt["url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        val baseUrl = if (directUrl != null) {
+            directUrl
+        } else {
+            val cipher = ((fmt["signatureCipher"] ?: fmt["cipher"]) as? kotlinx.serialization.json.JsonPrimitive)
+                ?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+            val params = cipher.split("&").mapNotNull { part ->
+                val eq = part.indexOf('=')
+                if (eq <= 0) null
+                else java.net.URLDecoder.decode(part.substring(0, eq), "UTF-8") to
+                    java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+            }.toMap()
+            val rawUrl = params["url"]?.takeIf { it.isNotBlank() } ?: return null
+            val s = params["s"]?.takeIf { it.isNotBlank() } ?: return null
+            val sp = params["sp"]?.takeIf { it.isNotBlank() } ?: "sig"
+            val deobfSig = runCatching {
+                jsPlayerManager { YoutubeJavaScriptPlayerManager.deobfuscateSignature(videoId, s) }
+            }.onFailure {
+                TrackLog.w(TAG, "authWebRemix sig deobfuscate failed for $videoId: ${it.message}")
+            }.getOrNull() ?: return null
+            val sep = if ('?' in rawUrl) "&" else "?"
+            "$rawUrl$sep$sp=${java.net.URLEncoder.encode(deobfSig, "UTF-8")}"
+        }
+
+        val unthrottled = runCatching {
+            jsPlayerManager {
+                YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, baseUrl)
+            }
+        }.onFailure {
+            TrackLog.w(TAG, "authWebRemix n-param deobfuscate failed for $videoId: ${it.message}")
+        }.getOrDefault(baseUrl)
+
+        return if (!streamPot.isNullOrBlank() && "pot=" !in unthrottled) {
+            val sep = if ('?' in unthrottled) "&" else "?"
+            "$unthrottled${sep}pot=${java.net.URLEncoder.encode(streamPot, "UTF-8")}"
+        } else {
+            unthrottled
+        }
+    }
+
+    private fun computeSapisidHash(cookieHeader: String, origin: String): String? {
+        val jar = cookieHeader.split(';').mapNotNull { entry ->
+            val eq = entry.indexOf('=')
+            if (eq <= 0) null
+            else entry.substring(0, eq).trim() to entry.substring(eq + 1).trim()
+        }.toMap()
+        val sapisid = jar["SAPISID"]
+            ?: jar["__Secure-3PAPISID"]
+            ?: jar["__Secure-1PAPISID"]
+            ?: return null
+        val ts = System.currentTimeMillis() / 1000L
+        val sha1 = java.security.MessageDigest.getInstance("SHA-1")
+            .digest("$ts $sapisid $origin".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return "SAPISIDHASH ${ts}_$sha1"
+    }
 
     private const val INNERTUBEX_ATTEMPTS = 3
 
@@ -731,6 +977,10 @@ object StreamResolver {
             // Failsafe extraction via NewPipe. When requireM4a == false, prefer
             // WebM/Opus, then fall back to M4A (or any progressive audio) so tracks
             // without an Opus rung still download cleanly.
+            if (found == null && !Innertube.cookie.isNullOrBlank()) {
+                authenticatedWebRemixStream(videoId, maxKbps, requireM4a)?.let { return@withContext it }
+            }
+
             val format = if (requireM4a) "MP4" else "Opus"
             if (found == null) TrackLog.w(TAG, "InnerTubeX found no usable $format for $videoId; extracting")
             runCatching {

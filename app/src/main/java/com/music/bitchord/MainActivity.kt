@@ -765,6 +765,11 @@ private fun BitChordApp(
                 com.music.bitchord.data.spotify.LocalPlaylistStore.setCustomCover(context, targetBrowseId, uri)
             }
             if (savedCover != null) {
+                val downloadRecordId = Downloads.recordIdOf(targetBrowseId)
+                    ?: targetBrowseId.takeIf { it in Downloads.collections.value }
+                if (downloadRecordId != null) {
+                    Downloads.rememberCollectionArtwork(downloadRecordId, savedCover)
+                }
                 viewModel.reartworkDetail(targetBrowseId, savedCover)
             }
         }
@@ -5630,7 +5635,15 @@ private fun BitChordApp(
                         viewModel.retitleDetail(p.browseId, name.trim())
                     }
                 },
-                onChangeCover = (playlist?.browseId ?: offlineEditable?.browseId ?: importEditable?.browseId)?.let { editableBrowseId ->
+                onChangeCover = (
+                    playlist?.browseId
+                        ?: offlineEditable?.browseId
+                        ?: importEditable?.browseId
+                        ?: target.browseId?.takeIf {
+                            it.startsWith(Downloads.PLAYLIST_PREFIX) ||
+                                (target.downloadId != null && target.type == BrowseType.PLAYLIST)
+                        }
+                    )?.let { editableBrowseId ->
                     {
                         browseActions = null
                         pendingCoverBrowseId = editableBrowseId

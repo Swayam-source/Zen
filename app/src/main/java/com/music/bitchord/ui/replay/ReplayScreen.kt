@@ -280,6 +280,8 @@ fun ReplayScreen(
                 badges = milestones,
                 onSelectBadge = { inspectedMilestoneId = it.id },
                 onDismiss = { showAllMilestones = false },
+                state = state,
+                onPeriodChange = onPeriodChange,
             )
         }
 

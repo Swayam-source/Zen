@@ -238,6 +238,7 @@ object InnerTubeXResolver {
         requireM4a: Boolean = false,
         uploaded: Boolean = false,
         premium: Boolean = false,
+        ageRestricted: Boolean = false,
     ): Extracted? {
         innerTube.cookie = Innertube.cookie
         innerTube.visitorData = Innertube.ensureVisitorData()
@@ -246,7 +247,10 @@ object InnerTubeXResolver {
         val premiumOpus = premium && !requireM4a && maxKbps >= PREMIUM_OPUS_KBPS
         val stream = extractor.extract(
             videoId = videoId,
-            hints = ContentHints(isUploaded = true.takeIf { uploaded })
+            hints = ContentHints(
+                isUploaded = true.takeIf { uploaded },
+                isAgeRestricted = true.takeIf { ageRestricted },
+            )
                 .withPremium(premiumOpus)
                 .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
             excludedClients = excludedFor(videoId) + skipClients,
@@ -373,6 +377,32 @@ object InnerTubeXResolver {
      * it is stale.
      */
     val sessionGeneration: StateFlow<Int> = _sessionGeneration.asStateFlow()
+
+    /**
+     * Mints `(playerRequestPoToken, streamingDataPoToken)` using the installed BotGuard
+     * WebView provider for authenticated WEB_REMIX fallback requests.
+     */
+    internal suspend fun mintPoTokens(videoId: String): Pair<String?, String?> {
+        val provider = poTokens ?: return null to null
+        val visitor = runCatching { Innertube.ensureVisitorData() }.getOrNull().orEmpty()
+        val result = runCatching {
+            provider.getPoToken(videoId, visitor, Innertube.cookie)
+        }.getOrNull() ?: return null to null
+        fun readProp(vararg names: String): String? {
+            for (name in names) {
+                val getter = "get" + name.replaceFirstChar { it.uppercaseChar() }
+                runCatching { result.javaClass.getMethod(getter).invoke(result) as? String }
+                    .getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+                runCatching {
+                    result.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(result) as? String
+                }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+            }
+            return null
+        }
+        val playerPot = readProp("playerRequestPoToken", "playerPoToken", "poToken", "playerToken")
+        val streamPot = readProp("streamingDataPoToken", "streamingPoToken", "gvsPoToken", "streamingToken")
+        return playerPot to (streamPot ?: playerPot)
+    }
 
     /** Headers the media fetch for [url] must carry, when InnerTubeX minted it. */
     fun headersFor(url: String): Map<String, String>? = minted[url]?.headers

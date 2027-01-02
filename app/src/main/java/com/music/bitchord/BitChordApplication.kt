@@ -84,6 +84,35 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         }
     }
 
+    /**
+     * Silently tests and saves the Artist Signature API in the background on launch
+     * (identical to opening SignatureApiEditor and tapping Test & Save), with a single
+     * retry for cold-starting hosts.
+     */
+    private fun autoVerifySignatureApi() {
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                if (!AppSettings.signatureApiEnabled.value) return@runCatching
+                val configured = AppSettings.signatureApiUrl.value.trim()
+                val candidate = AppSettings.normalizeSignatureApiUrl(
+                    configured.ifBlank { AppSettings.DEFAULT_SIGNATURE_API_URL },
+                )
+                if (!com.music.bitchord.data.canvas.ArtistSignatureRepository.isValidBaseUrl(candidate)) {
+                    return@runCatching
+                }
+                var ok = com.music.bitchord.data.canvas.ArtistSignatureRepository.checkHealth(candidate)
+                if (!ok) {
+                    kotlinx.coroutines.delay(2_500L)
+                    ok = com.music.bitchord.data.canvas.ArtistSignatureRepository.checkHealth(candidate)
+                }
+                if (ok) {
+                    AppSettings.setSignatureApiUrl(candidate)
+                    com.music.bitchord.data.canvas.ArtistSignatureRepository.clear()
+                }
+            }
+        }
+    }
+
     @OptIn(UnstableApi::class)
     @kotlin.OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
@@ -173,6 +202,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        autoVerifySignatureApi()
         // After AppSettings: fetches Automix's models as soon as Automix is on,
         // rather than waiting for the first song it would mix.
         com.music.bitchord.playback.smart.AutomixModels.install(this)

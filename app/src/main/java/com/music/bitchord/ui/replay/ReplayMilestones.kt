@@ -104,6 +104,13 @@ import kotlin.math.hypot
 import kotlin.math.round
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import com.music.bitchord.data.stats.ReplayPeriod
 
 internal enum class MilestoneCategory(val shortLabel: String, val cardTitle: String, val unit: String) {
     MINUTES("Minutes", "Minutes Listened", "mins"),
@@ -792,6 +799,8 @@ internal fun MilestonesFullScreenDialog(
     badges: List<MilestoneBadge>,
     onSelectBadge: (MilestoneBadge) -> Unit,
     onDismiss: () -> Unit,
+    state: ReplayState? = null,
+    onPeriodChange: (ReplayPeriod) -> Unit = {},
 ) {
     val coinTypeface = rememberCoinTypeface()
 
@@ -858,14 +867,22 @@ internal fun MilestonesFullScreenDialog(
                         color = Color.White,
                     )
                     Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = periodSubtitle,
-                        fontFamily = SFProDisplay,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 18.sp,
-                        letterSpacing = (-0.2).sp,
-                        color = Color(0xFF8E8E93),
-                    )
+                    if (state != null) {
+                        MilestonesPeriodDropdown(
+                            label = periodSubtitle,
+                            state = state,
+                            onPeriodChange = onPeriodChange,
+                        )
+                    } else {
+                        Text(
+                            text = periodSubtitle,
+                            fontFamily = SFProDisplay,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 18.sp,
+                            letterSpacing = (-0.2).sp,
+                            color = Color(0xFF8E8E93),
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(22.dp))
@@ -917,6 +934,188 @@ internal fun MilestonesFullScreenDialog(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MilestonesPeriodDropdown(
+    label: String,
+    state: ReplayState,
+    onPeriodChange: (ReplayPeriod) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val monthFmt = remember { DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault()) }
+
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = true }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = label,
+                fontFamily = SFProDisplay,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp,
+                letterSpacing = (-0.2).sp,
+                color = Color(0xFFAEAEB2),
+                maxLines = 1,
+            )
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "Choose Replay period",
+                tint = Color(0xFF8E8E93),
+                modifier = Modifier
+                    .size(22.dp)
+                    .graphicsLayer { rotationZ = if (expanded) 180f else 0f },
+            )
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier
+                .background(Color(0xFF171620))
+                .heightIn(max = 360.dp),
+        ) {
+            val isAllTime = state.period == ReplayPeriod.ALL_TIME && state.selectedYear == null
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "All time",
+                        fontFamily = SFProDisplay,
+                        fontWeight = if (isAllTime) FontWeight.Bold else FontWeight.Medium,
+                        color = Color.White,
+                    )
+                },
+                trailingIcon = if (isAllTime) {
+                    {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else null,
+                onClick = {
+                    expanded = false
+                    state.onSelectYear(null)
+                },
+            )
+
+            val isThisWeek = state.period == ReplayPeriod.THIS_WEEK
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "This week",
+                        fontFamily = SFProDisplay,
+                        fontWeight = if (isThisWeek) FontWeight.Bold else FontWeight.Medium,
+                        color = Color.White,
+                    )
+                },
+                trailingIcon = if (isThisWeek) {
+                    {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else null,
+                onClick = {
+                    expanded = false
+                    onPeriodChange(ReplayPeriod.THIS_WEEK)
+                },
+            )
+
+            if (state.availableYears.isNotEmpty()) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+                Text(
+                    text = "YEARLY",
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.0.sp,
+                    color = Color.White.copy(alpha = 0.44f),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+                state.availableYears.sortedDescending().forEach { yr ->
+                    val isYr = (state.period == ReplayPeriod.ALL_TIME && state.selectedYear == yr) ||
+                        (state.period == ReplayPeriod.THIS_YEAR && state.summary?.year == yr)
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = yr.toString(),
+                                fontFamily = SFProDisplay,
+                                fontWeight = if (isYr) FontWeight.Bold else FontWeight.Medium,
+                                color = Color.White,
+                            )
+                        },
+                        trailingIcon = if (isYr) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            expanded = false
+                            state.onSelectYear(yr)
+                        },
+                    )
+                }
+            }
+
+            if (state.availableMonths.isNotEmpty()) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+                Text(
+                    text = "MONTHLY",
+                    fontFamily = SFProDisplay,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.0.sp,
+                    color = Color.White.copy(alpha = 0.44f),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+                state.availableMonths.sortedDescending().forEach { ym ->
+                    val isMonth = state.period == ReplayPeriod.THIS_MONTH && state.selectedMonth == ym
+                    val monthLabel = monthFmt.format(ym.atDay(1))
+                        .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = monthLabel,
+                                fontFamily = SFProDisplay,
+                                fontWeight = if (isMonth) FontWeight.Bold else FontWeight.Medium,
+                                color = Color.White,
+                            )
+                        },
+                        trailingIcon = if (isMonth) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            expanded = false
+                            state.onSelectMonth(ym)
+                        },
+                    )
                 }
             }
         }
